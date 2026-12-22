@@ -470,7 +470,7 @@ pub fn import_proxifier_ppx(xml: &str) -> Result<PpxImportResult, String> {
                     if enc_mode != "none" && !enc_mode.is_empty() {
                         has_encrypted_passwords = true;
                         warnings.push(format!(
-                            "Пароль для прокси {}:{} зашифрован в .ppx (mode=\"{}\") — введи его вручную после импорта.",
+                            "Пароль для прокси {}:{} зашифрован в .ppx (mode=\"{}\") — введите его вручную после импорта.",
                             host, port, enc_mode
                         ));
                     } else {

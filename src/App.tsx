@@ -648,7 +648,7 @@ export default function App() {
         const st = await invoke<EngineStatus>('start_proxy_engine', { config: payload });
         setEngineStatus(st);
         if (st.mode === 'transparent_windivert') {
-          notify('Движок запущен: WinDivert Transparent (перехват 1в1)');
+          notify('Движок запущен: WinDivert Transparent');
         } else {
           notify(`Движок запущен: локальный прокси ${st.local_proxy_addr}`);
         }
@@ -892,7 +892,7 @@ export default function App() {
                   <div className="flex justify-between">
                     <span>Режим:</span>
                     <span className="text-[#c8cdd6]">
-                      {engineStatus.mode === 'transparent_windivert' ? 'WinDivert 1в1' : 'Local Proxy'}
+                      {engineStatus.mode === 'transparent_windivert' ? 'WinDivert' : 'Local Proxy'}
                     </span>
                   </div>
                   <div className="flex justify-between">
@@ -2006,7 +2006,7 @@ export default function App() {
           />
           <span>
             {engineStatus?.mode === 'transparent_windivert'
-              ? 'Ready — WinDivert Transparent (1v1)'
+              ? 'Ready — WinDivert Transparent'
               : engineStatus?.running
               ? `Ready — Local Proxy ${engineStatus.local_proxy_addr}`
               : 'Stopped — Click "Запустить движок"'}
@@ -2303,7 +2303,7 @@ export default function App() {
                 />
               </label>
               <span className="text-[#6c727f] text-[11px]">
-                или вставь содержимое Default.ppx ниже
+                или вставьте XML-содержимое профиля .ppx ниже
               </span>
             </div>
             <textarea
