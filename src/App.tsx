@@ -29,13 +29,16 @@ import {
   AppRuleBinding,
   DetectedApp,
   EngineAdvancedOptions,
+  EngineStatus,
   FakeIpEntry,
+  PpxImportResult,
   ProxyChain,
   ProxyDiagnosticReport,
   ProxyNode,
   ProxyProbeResult,
   PulseProxyConfig,
   RealSocketConnection,
+  RelayLogEntry,
   RoutingRule,
   RuleMatchTestResult,
   SavedAppBinding,
@@ -164,6 +167,13 @@ export default function App() {
   const [ruleTestResult, setRuleTestResult] = useState<RuleMatchTestResult | null>(null);
 
   const [ppxXmlModal, setPpxXmlModal] = useState<string | null>(null);
+  const [ppxImportModal, setPpxImportModal] = useState(false);
+  const [ppxImportXml, setPpxImportXml] = useState('');
+  const [ppxImportWarnings, setPpxImportWarnings] = useState<string[]>([]);
+  const [engineStatus, setEngineStatus] = useState<EngineStatus | null>(null);
+  const [relayLogs, setRelayLogs] = useState<RelayLogEntry[]>([]);
+  const [showRelayLogsModal, setShowRelayLogsModal] = useState(false);
+  const [bottomDockTab, setBottomDockTab] = useState<'connections' | 'traffic' | 'statistics' | 'log'>('connections');
   const [testDnsDomain, setTestDnsDomain] = useState('');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -598,6 +608,79 @@ export default function App() {
     }
   };
 
+  const handleImportPpx = async () => {
+    if (!ppxImportXml.trim()) return;
+    try {
+      const res = await invoke<PpxImportResult>('import_ppx_profile', { xml: ppxImportXml });
+      setProxies(res.proxies);
+      setChains(res.chains);
+      setRules(res.rules);
+      setAdvOptions(res.options);
+      setDefaultRuleAction(res.default_rule_action || 'direct');
+      setPpxImportWarnings(res.warnings || []);
+      if (res.warnings.length === 0) {
+        setPpxImportModal(false);
+        setPpxImportXml('');
+      }
+      notify(
+        `Импортировано: ${res.proxies.length} прокси, ${res.chains.length} цепочек, ${res.rules.length} правил`
+      );
+    } catch (e) {
+      notify(`Ошибка импорта .PPX: ${String(e)}`);
+    }
+  };
+
+  const handleToggleEngine = async () => {
+    try {
+      if (engineStatus?.running) {
+        const st = await invoke<EngineStatus>('stop_proxy_engine');
+        setEngineStatus(st);
+        notify('Движок PulseProxy остановлен');
+      } else {
+        const payload: PulseProxyConfig = {
+          proxies,
+          chains,
+          rules,
+          default_rule_action: defaultRuleAction,
+          app_bindings: savedBindings,
+          options: advOptions,
+        };
+        const st = await invoke<EngineStatus>('start_proxy_engine', { config: payload });
+        setEngineStatus(st);
+        if (st.mode === 'transparent_windivert') {
+          notify('Движок запущен: WinDivert Transparent (перехват 1в1)');
+        } else {
+          notify(`Движок запущен: локальный прокси ${st.local_proxy_addr}`);
+        }
+      }
+    } catch (e) {
+      notify(`Ошибка движка: ${String(e)}`);
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    const pollEngine = async () => {
+      try {
+        const st = await invoke<EngineStatus>('get_engine_status');
+        if (!active) return;
+        setEngineStatus(st);
+        if (st.running || showRelayLogsModal) {
+          const logs = await invoke<RelayLogEntry[]>('get_relay_logs');
+          if (active) setRelayLogs(logs);
+        }
+      } catch {
+        // Outside Tauri
+      }
+    };
+    pollEngine();
+    const timer = setInterval(pollEngine, 1500);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [showRelayLogsModal]);
+
   const handleFlushDns = async () => {
     try {
       const table = await invoke<FakeIpEntry[]>('flush_fake_dns');
@@ -652,10 +735,10 @@ export default function App() {
             {/* Brand & Engine Status */}
             <div className="px-3.5 py-3 border-b border-[#1e2128] flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <div
-                  className={`w-2 h-2 rounded-full ${
-                    engineRunning ? 'bg-emerald-400 shadow-[0_0_8px_#10b981]' : 'bg-amber-400'
-                  }`}
+                <img
+                  src="/logo.png"
+                  alt="PulseProxy"
+                  className="w-6 h-6 rounded-md shadow-sm"
                 />
                 <span className="font-semibold text-[13px] tracking-tight text-white">
                   PulseProxy
@@ -663,14 +746,21 @@ export default function App() {
               </div>
 
               <button
-                onClick={() => setEngineRunning(!engineRunning)}
+                onClick={handleToggleEngine}
+                title={engineStatus?.running ? 'Остановить движок' : 'Запустить движок'}
                 className={`px-2 py-0.5 rounded text-[10px] font-mono uppercase tracking-wider border transition ${
-                  engineRunning
-                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/20'
-                    : 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+                  engineStatus?.mode === 'transparent_windivert'
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/25'
+                    : engineStatus?.running
+                    ? 'bg-[#38bdf8]/15 border-[#38bdf8]/40 text-[#7dd3fc] hover:bg-[#38bdf8]/25'
+                    : 'bg-[#1a1d24] border-[#2a2f3a] text-[#8e95a2] hover:text-white'
                 }`}
               >
-                {engineRunning ? 'ACTIVE' : 'BYPASS'}
+                {engineStatus?.mode === 'transparent_windivert'
+                  ? 'LIVE'
+                  : engineStatus?.running
+                  ? 'LOCAL'
+                  : 'OFF'}
               </button>
             </div>
 
@@ -773,6 +863,65 @@ export default function App() {
 
             <div className="pt-2 border-t border-[#1e2128] flex flex-col gap-1.5">
               <button
+                onClick={handleToggleEngine}
+                className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded border text-[11px] font-medium transition ${
+                  engineStatus?.running
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                    : 'bg-[#38bdf8]/15 border-[#38bdf8]/40 text-[#7dd3fc] hover:bg-[#38bdf8]/25'
+                }`}
+              >
+                <span className="flex items-center gap-1.5">
+                  {engineStatus?.running ? (
+                    <Pause className="w-3 h-3" />
+                  ) : (
+                    <Play className="w-3 h-3" />
+                  )}
+                  <span>{engineStatus?.running ? 'Остановить движок' : 'Запустить движок'}</span>
+                </span>
+                <span className="font-mono text-[9px] uppercase">
+                  {engineStatus?.mode === 'transparent_windivert'
+                    ? 'WD'
+                    : engineStatus?.running
+                    ? 'LOCAL'
+                    : 'OFF'}
+                </span>
+              </button>
+
+              {engineStatus?.running && (
+                <div className="px-2 py-1.5 rounded bg-[#090a0d] border border-[#1e2128] text-[10px] font-mono space-y-0.5 text-[#8e95a2]">
+                  <div className="flex justify-between">
+                    <span>Режим:</span>
+                    <span className="text-[#c8cdd6]">
+                      {engineStatus.mode === 'transparent_windivert' ? 'WinDivert 1в1' : 'Local Proxy'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Прокси:</span>
+                    <span className="text-[#38bdf8]">{engineStatus.local_proxy_addr}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>P/D/B:</span>
+                    <span>
+                      {engineStatus.proxied_connections}/{engineStatus.direct_connections}/
+                      {engineStatus.blocked_connections}
+                    </span>
+                  </div>
+                  <button
+                    onClick={() => setShowRelayLogsModal(true)}
+                    className="w-full mt-1 py-1 rounded bg-[#15181e] hover:bg-[#1c2029] text-[#c8cdd6] border border-[#242830]"
+                  >
+                    Лог релея ({relayLogs.length})
+                  </button>
+                </div>
+              )}
+
+              {engineStatus?.windivert_notice && engineStatus.running && (
+                <div className="px-2 py-1 rounded bg-amber-500/10 border border-amber-500/30 text-[10px] text-amber-300 leading-tight">
+                  {engineStatus.windivert_notice}
+                </div>
+              )}
+
+              <button
                 onClick={() =>
                   setAdvOptions((prev) => ({
                     ...prev,
@@ -794,13 +943,25 @@ export default function App() {
                 </span>
               </button>
 
-              <button
-                onClick={handleExportPpx}
-                className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded bg-[#15181e] hover:bg-[#1c2029] border border-[#242830] text-[#c8cdd6] text-[11px] transition"
-              >
-                <FileCode2 className="w-3.5 h-3.5 text-[#8e95a2]" />
-                <span>Экспорт .PPX профиля</span>
-              </button>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  onClick={() => {
+                    setPpxImportWarnings([]);
+                    setPpxImportModal(true);
+                  }}
+                  className="flex items-center justify-center gap-1 px-2 py-1.5 rounded bg-[#15181e] hover:bg-[#1c2029] border border-[#242830] text-[#c8cdd6] text-[10px] transition"
+                >
+                  <ClipboardPaste className="w-3 h-3 text-[#38bdf8]" />
+                  <span>Импорт .PPX</span>
+                </button>
+                <button
+                  onClick={handleExportPpx}
+                  className="flex items-center justify-center gap-1 px-2 py-1.5 rounded bg-[#15181e] hover:bg-[#1c2029] border border-[#242830] text-[#c8cdd6] text-[10px] transition"
+                >
+                  <FileCode2 className="w-3 h-3 text-[#8e95a2]" />
+                  <span>Экспорт .PPX</span>
+                </button>
+              </div>
             </div>
           </div>
         </aside>
@@ -1582,38 +1743,70 @@ export default function App() {
             )}
           </div>
 
-          {/* PERSISTENT BOTTOM DOCK: REAL WINDOWS TCP/UDP SOCKETS & NIC TRAFFIC GRAPH */}
+          {/* PERSISTENT BOTTOM DOCK: PROXIFIER-STYLE TABS (Connections / Traffic / Statistics / Log) */}
           <section
             className={`border-t border-[#1e2128] bg-[#0d0f13] flex flex-col shrink-0 transition-all ${
-              bottomDockOpen ? 'h-[215px]' : 'h-8'
+              bottomDockOpen ? 'h-[235px]' : 'h-8'
             }`}
           >
-            <div className="h-8 px-4 bg-[#111319] border-b border-[#1e2128] flex items-center justify-between shrink-0">
-              <button
-                onClick={() => setBottomDockOpen(!bottomDockOpen)}
-                className="flex items-center gap-2 text-[11px] font-mono uppercase tracking-wider text-[#9ca3af] hover:text-white"
-              >
-                <Terminal className="w-3.5 h-3.5 text-[#38bdf8]" />
-                <span>
-                  Активные соединения Windows ({netSnapshot.active_tcp_count} TCP /{' '}
-                  {netSnapshot.active_udp_count} UDP)
-                </span>
-                {bottomDockOpen ? (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronUp className="w-3.5 h-3.5" />
-                )}
-              </button>
+            <div className="h-8 px-3 bg-[#111319] border-b border-[#1e2128] flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => setBottomDockOpen(!bottomDockOpen)}
+                  className="p-1 text-[#7c828d] hover:text-white"
+                  title={bottomDockOpen ? 'Свернуть панель' : 'Развернуть панель'}
+                >
+                  {bottomDockOpen ? (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  )}
+                </button>
+                {[
+                  { id: 'connections' as const, label: `Connections (${netSnapshot.active_tcp_count})` },
+                  { id: 'traffic' as const, label: 'Traffic' },
+                  { id: 'statistics' as const, label: 'Statistics' },
+                  { id: 'log' as const, label: `Log (${relayLogs.length})` },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    onClick={() => {
+                      setBottomDockTab(tab.id);
+                      if (!bottomDockOpen) setBottomDockOpen(true);
+                    }}
+                    className={`px-2.5 py-1 rounded-t text-[11px] font-medium transition border-b-2 ${
+                      bottomDockTab === tab.id
+                        ? 'text-white border-[#38bdf8] bg-[#161a22]'
+                        : 'text-[#7c828d] border-transparent hover:text-[#c8cdd6]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
 
               {bottomDockOpen && (
                 <div className="flex items-center gap-2 text-[11px]">
-                  <input
-                    type="text"
-                    value={connSearchFilter}
-                    onChange={(e) => setConnSearchFilter(e.target.value)}
-                    placeholder="Фильтр соединений (процесс / IP)..."
-                    className="px-2 py-0.5 rounded bg-[#161920] border border-[#242830] text-[#e4e6eb] font-mono w-52"
-                  />
+                  {bottomDockTab === 'connections' && (
+                    <input
+                      type="text"
+                      value={connSearchFilter}
+                      onChange={(e) => setConnSearchFilter(e.target.value)}
+                      placeholder="Фильтр (процесс / IP)..."
+                      className="px-2 py-0.5 rounded bg-[#161920] border border-[#242830] text-[#e4e6eb] font-mono w-44"
+                    />
+                  )}
+                  {bottomDockTab === 'log' && (
+                    <button
+                      onClick={async () => {
+                        await invoke('clear_relay_logs');
+                        setRelayLogs([]);
+                      }}
+                      className="px-2 py-0.5 rounded bg-[#161920] border border-[#242830] text-[#c8cdd6] hover:text-white"
+                    >
+                      Очистить
+                    </button>
+                  )}
                   <button
                     onClick={() => setLiveStreamPaused(!liveStreamPaused)}
                     className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#161920] border border-[#242830] text-[#c8cdd6]"
@@ -1629,98 +1822,205 @@ export default function App() {
               )}
             </div>
 
-            {bottomDockOpen && (
-              <div className="flex-1 flex min-h-0 overflow-hidden">
-                {/* Real Hardware NIC Bandwidth Graph */}
-                <div className="w-[230px] p-3 border-r border-[#1e2128] flex flex-col justify-between shrink-0 bg-[#0b0c0f]">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-[#6c727f] font-mono uppercase">NIC Traffic</span>
-                    <span className="font-mono text-emerald-400">
-                      {formatRate(netSnapshot.download_bytes_per_sec)}
-                    </span>
-                  </div>
-
-                  <div className="h-24 flex items-end gap-[2px] pt-2 border-b border-[#1e2128]">
-                    {bandwidthHistory.map((val, i) => {
-                      const pct = Math.min(100, Math.max(3, Math.round((val / maxBw) * 100)));
+            {bottomDockOpen && bottomDockTab === 'connections' && (
+              <div className="flex-1 overflow-y-auto font-mono text-[11px]">
+                <table className="w-full border-collapse text-left">
+                  <thead className="sticky top-0 bg-[#101218] border-b border-[#1a1d24] text-[10px] text-[#6c727f]">
+                    <tr>
+                      <th className="py-1 pl-3 pr-2 w-44">Application</th>
+                      <th className="py-1 px-2">Target</th>
+                      <th className="py-1 px-2 w-28">Time/Status</th>
+                      <th className="py-1 px-2 w-56">Rule : Proxy</th>
+                      <th className="py-1 px-2 w-24">PID</th>
+                      <th className="py-1 pl-2 pr-3 text-right w-24">Действие</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#15181f]">
+                    {filteredConnections.map((conn) => {
+                      const routeInfo = getSocketRouteLabel(conn);
                       return (
-                        <div
-                          key={i}
-                          style={{ height: `${pct}%` }}
-                          className="flex-1 bg-[#38bdf8]/75 transition-all duration-300"
-                        />
+                        <tr key={conn.id} className="hover:bg-[#13161e]">
+                          <td className="py-1 pl-3 pr-2 text-white font-medium truncate max-w-[176px]">
+                            {conn.process_name}
+                          </td>
+                          <td className="py-1 px-2 text-[#c8cdd6]">
+                            {conn.remote_addr}:{conn.remote_port}
+                          </td>
+                          <td className="py-1 px-2 text-[#7c828d]">{conn.state}</td>
+                          <td className="py-1 px-2 truncate max-w-[224px]">
+                            <span
+                              className={
+                                routeInfo.isBlocked
+                                  ? 'text-rose-400'
+                                  : routeInfo.isProxied
+                                  ? 'text-emerald-400'
+                                  : 'text-[#8e95a2]'
+                              }
+                            >
+                              {routeInfo.label}
+                            </span>
+                          </td>
+                          <td className="py-1 px-2 text-[#6c727f]">{conn.pid}</td>
+                          <td className="py-1 pl-2 pr-3 text-right font-sans">
+                            <button
+                              onClick={() => createRuleFromRealSocket(conn)}
+                              className="px-1.5 py-0.2 rounded bg-[#181c24] hover:bg-[#222834] border border-[#2a303d] text-[#c8cdd6] text-[10px]"
+                            >
+                              + В правило
+                            </button>
+                          </td>
+                        </tr>
                       );
                     })}
-                  </div>
+                  </tbody>
+                </table>
+              </div>
+            )}
 
-                  <div className="flex items-center justify-between text-[10px] font-mono text-[#6c727f]">
-                    <span>TX: {formatRate(netSnapshot.upload_bytes_per_sec)}</span>
-                    <span>iphlpapi.dll</span>
+            {bottomDockOpen && bottomDockTab === 'traffic' && (
+              <div className="flex-1 p-3 flex flex-col justify-between bg-[#0b0c0f]">
+                <div className="flex items-center justify-between text-[11px] font-mono">
+                  <span className="text-[#8e95a2]">Real NIC Throughput (iphlpapi.dll)</span>
+                  <div className="flex items-center gap-4">
+                    <span className="text-emerald-400">
+                      RX: {formatRate(netSnapshot.download_bytes_per_sec)}
+                    </span>
+                    <span className="text-[#38bdf8]">
+                      TX: {formatRate(netSnapshot.upload_bytes_per_sec)}
+                    </span>
                   </div>
                 </div>
-
-                {/* Real Active Windows Sockets Table */}
-                <div className="flex-1 overflow-y-auto font-mono text-[11px]">
-                  <table className="w-full border-collapse text-left">
-                    <thead className="sticky top-0 bg-[#101218] border-b border-[#1a1d24] text-[10px] text-[#6c727f]">
-                      <tr>
-                        <th className="py-1 pl-3 pr-2 w-16">PID</th>
-                        <th className="py-1 px-2 w-40">Процесс</th>
-                        <th className="py-1 px-2 w-36">Локальный адрес</th>
-                        <th className="py-1 px-2">Удалённый узел</th>
-                        <th className="py-1 px-2 w-28">Состояние</th>
-                        <th className="py-1 px-2 w-44">Маршрут</th>
-                        <th className="py-1 pl-2 pr-3 text-right w-24">Правило</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#15181f]">
-                      {filteredConnections.map((conn) => {
-                        const routeInfo = getSocketRouteLabel(conn);
-                        return (
-                          <tr key={conn.id} className="hover:bg-[#13161e]">
-                            <td className="py-1 pl-3 pr-2 text-[#6c727f]">{conn.pid}</td>
-                            <td className="py-1 px-2 text-white font-medium truncate max-w-[160px]">
-                              {conn.process_name}
-                            </td>
-                            <td className="py-1 px-2 text-[#7c828d]">
-                              {conn.local_addr}:{conn.local_port}
-                            </td>
-                            <td className="py-1 px-2 text-[#c8cdd6]">
-                              {conn.remote_addr}:{conn.remote_port}
-                            </td>
-                            <td className="py-1 px-2 text-[#7c828d]">{conn.state}</td>
-                            <td className="py-1 px-2 truncate">
-                              <span
-                                className={
-                                  routeInfo.isBlocked
-                                    ? 'text-rose-400'
-                                    : routeInfo.isProxied
-                                    ? 'text-emerald-400'
-                                    : 'text-[#8e95a2]'
-                                }
-                              >
-                                {routeInfo.label}
-                              </span>
-                            </td>
-                            <td className="py-1 pl-2 pr-3 text-right font-sans">
-                              <button
-                                onClick={() => createRuleFromRealSocket(conn)}
-                                className="px-1.5 py-0.2 rounded bg-[#181c24] hover:bg-[#222834] border border-[#2a303d] text-[#c8cdd6] text-[10px]"
-                              >
-                                + В правило
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                <div className="flex-1 flex items-end gap-[3px] py-2 border-b border-[#1e2128]">
+                  {bandwidthHistory.map((val, i) => {
+                    const pct = Math.min(100, Math.max(3, Math.round((val / maxBw) * 100)));
+                    return (
+                      <div
+                        key={i}
+                        style={{ height: `${pct}%` }}
+                        className="flex-1 bg-gradient-to-t from-emerald-500/70 to-[#38bdf8]/80 rounded-t-[1px] transition-all duration-300"
+                      />
+                    );
+                  })}
                 </div>
+                <div className="flex items-center justify-between text-[10px] font-mono text-[#6c727f] pt-1">
+                  <span>Всего RX: {formatTotalBytes(netSnapshot.total_rx_bytes)}</span>
+                  <span>Всего TX: {formatTotalBytes(netSnapshot.total_tx_bytes)}</span>
+                </div>
+              </div>
+            )}
+
+            {bottomDockOpen && bottomDockTab === 'statistics' && (
+              <div className="flex-1 p-3 grid grid-cols-2 md:grid-cols-4 gap-3 bg-[#0b0c0f] font-mono">
+                <div className="p-2.5 rounded bg-[#101319] border border-[#1e2128]">
+                  <div className="text-[10px] text-[#6c727f]">Всего соединений (релей)</div>
+                  <div className="text-lg font-semibold text-white mt-0.5">
+                    {engineStatus?.total_connections ?? 0}
+                  </div>
+                  <div className="text-[10px] text-[#7c828d]">
+                    Активно сейчас: {engineStatus?.active_connections ?? 0}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded bg-[#101319] border border-[#1e2128]">
+                  <div className="text-[10px] text-[#6c727f]">Proxied / Direct</div>
+                  <div className="text-lg font-semibold text-emerald-400 mt-0.5">
+                    {engineStatus?.proxied_connections ?? 0}{' '}
+                    <span className="text-[#6c727f] text-sm">/</span>{' '}
+                    <span className="text-[#c8cdd6]">{engineStatus?.direct_connections ?? 0}</span>
+                  </div>
+                  <div className="text-[10px] text-[#7c828d]">
+                    Blocked: {engineStatus?.blocked_connections ?? 0} · Err:{' '}
+                    {engineStatus?.failed_connections ?? 0}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded bg-[#101319] border border-[#1e2128]">
+                  <div className="text-[10px] text-[#6c727f]">Трафик релея (RX / TX)</div>
+                  <div className="text-sm font-semibold text-[#38bdf8] mt-1">
+                    ↓ {formatTotalBytes(engineStatus?.total_rx_bytes ?? 0)}
+                  </div>
+                  <div className="text-sm font-semibold text-emerald-400">
+                    ↑ {formatTotalBytes(engineStatus?.total_tx_bytes ?? 0)}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded bg-[#101319] border border-[#1e2128]">
+                  <div className="text-[10px] text-[#6c727f]">Сокеты ОС</div>
+                  <div className="text-lg font-semibold text-white mt-0.5">
+                    {netSnapshot.active_tcp_count}{' '}
+                    <span className="text-[11px] font-normal text-[#6c727f]">TCP</span>
+                  </div>
+                  <div className="text-[10px] text-[#7c828d]">
+                    {netSnapshot.active_udp_count} UDP endpoints
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {bottomDockOpen && bottomDockTab === 'log' && (
+              <div className="flex-1 overflow-y-auto p-2 bg-[#090a0d] font-mono text-[11px] leading-relaxed select-text">
+                {relayLogs.length === 0 ? (
+                  <div className="py-8 text-center text-[#6c727f]">
+                    Лог релея пуст. Запусти движок (и направь приложение на{' '}
+                    {engineStatus?.local_proxy_addr || '127.0.0.1:10880'} или подключи WinDivert),
+                    чтобы видеть реальные события в формате Proxifier.
+                  </div>
+                ) : (
+                  relayLogs.map((log) => {
+                    const d = new Date(log.timestamp * 1000);
+                    const pad = (n: number) => String(n).padStart(2, '0');
+                    const ts = `${pad(d.getMonth() + 1)}.${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+                    const color =
+                      log.status === 'ok'
+                        ? 'text-[#c8cdd6]'
+                        : log.status === 'blocked'
+                        ? 'text-amber-300'
+                        : 'text-rose-300';
+                    return (
+                      <div key={log.id} className={`${color} whitespace-nowrap`}>
+                        <span className="text-[#6c727f]">[{ts}]</span>{' '}
+                        <span className="text-white">{log.process_name}</span> - {log.target}{' '}
+                        {log.status === 'ok'
+                          ? `close via ${log.route}, ${log.tx_bytes} bytes (${formatTotalBytes(log.tx_bytes)}) sent, ${log.rx_bytes} bytes (${formatTotalBytes(log.rx_bytes)}) received`
+                          : log.status === 'blocked'
+                          ? `BLOCKED by rule "${log.rule_name}"${log.error ? ` (${log.error})` : ''}`
+                          : `ERROR via ${log.route}: ${log.error || 'failed'}`}
+                      </div>
+                    );
+                  })
+                )}
               </div>
             )}
           </section>
         </div>
       </div>
+
+      {/* PROXIFIER-STYLE STATUS BAR */}
+      <footer className="h-6 px-3 bg-[#0f1115] border-t border-[#1e2128] flex items-center justify-between text-[11px] font-mono text-[#8e95a2] shrink-0">
+        <div className="flex items-center gap-2">
+          <span
+            className={`w-2 h-2 rounded-full ${
+              engineStatus?.mode === 'transparent_windivert'
+                ? 'bg-emerald-400'
+                : engineStatus?.running
+                ? 'bg-[#38bdf8]'
+                : 'bg-[#6c727f]'
+            }`}
+          />
+          <span>
+            {engineStatus?.mode === 'transparent_windivert'
+              ? 'Ready — WinDivert Transparent (1v1)'
+              : engineStatus?.running
+              ? `Ready — Local Proxy ${engineStatus.local_proxy_addr}`
+              : 'Stopped — Click "Запустить движок"'}
+          </span>
+        </div>
+        <div className="flex items-center gap-4">
+          <span>{netSnapshot.active_tcp_count} active connections</span>
+          <span className="text-emerald-400">Down {formatRate(netSnapshot.download_bytes_per_sec)}</span>
+          <span className="text-[#38bdf8]">Up {formatRate(netSnapshot.upload_bytes_per_sec)}</span>
+          <span>
+            {advOptions.dns_mode === 'remote_fakeip' ? 'FakeIP DNS' : 'System DNS'}
+          </span>
+        </div>
+      </footer>
 
       {/* MODAL: ADD SINGLE PROXY */}
       {showAddProxyModal && (
@@ -1939,7 +2239,7 @@ export default function App() {
         </div>
       )}
 
-      {/* MODAL: PPX PROFILE */}
+      {/* MODAL: PPX PROFILE EXPORT */}
       {ppxXmlModal !== null && (
         <div className="fixed inset-0 bg-black/75 flex items-center justify-center p-4 z-50">
           <div className="w-full max-w-2xl rounded bg-[#12141a] border border-[#2a2f3a] p-4 space-y-3 shadow-2xl text-xs">
@@ -1971,6 +2271,143 @@ export default function App() {
               >
                 Закрыть
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: PPX PROFILE IMPORT */}
+      {ppxImportModal && (
+        <div className="fixed inset-0 bg-black/75 flex items-center justify-center p-4 z-50">
+          <div className="w-full max-w-2xl rounded bg-[#12141a] border border-[#2a2f3a] p-4 space-y-3 shadow-2xl text-xs">
+            <div className="flex items-center justify-between border-b border-[#1e2128] pb-2">
+              <span className="font-semibold text-white">Импорт профиля Proxifier (.ppx XML)</span>
+              <button onClick={() => setPpxImportModal(false)} className="text-[#7c828d] hover:text-white">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="px-3 py-1.5 rounded bg-[#1c2029] hover:bg-[#252a36] border border-[#2a2f3a] text-[#c8cdd6] cursor-pointer">
+                Выбрать файл .ppx
+                <input
+                  type="file"
+                  accept=".ppx,.xml"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    const reader = new FileReader();
+                    reader.onload = () => setPpxImportXml(String(reader.result || ''));
+                    reader.readAsText(f);
+                  }}
+                />
+              </label>
+              <span className="text-[#6c727f] text-[11px]">
+                или вставь содержимое Default.ppx ниже
+              </span>
+            </div>
+            <textarea
+              rows={10}
+              value={ppxImportXml}
+              onChange={(e) => setPpxImportXml(e.target.value)}
+              placeholder='<?xml version="1.0" encoding="UTF-8"?> <ProxifierProfile ...>'
+              className="w-full p-2.5 rounded bg-[#090a0d] border border-[#1e2128] font-mono text-[11px] text-[#c8cdd6]"
+            />
+            {ppxImportWarnings.length > 0 && (
+              <div className="p-2.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300 space-y-1 text-[11px]">
+                {ppxImportWarnings.map((w, i) => (
+                  <div key={i}>• {w}</div>
+                ))}
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={handleImportPpx}
+                className="px-3 py-1.5 rounded bg-[#38bdf8] text-[#090d16] font-semibold"
+              >
+                Импортировать
+              </button>
+              <button
+                onClick={() => setPpxImportModal(false)}
+                className="px-3 py-1.5 rounded bg-[#1c2029] text-[#c8cdd6]"
+              >
+                Закрыть
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: LIVE RELAY LOGS */}
+      {showRelayLogsModal && (
+        <div className="fixed inset-0 bg-black/75 flex items-center justify-center p-4 z-50">
+          <div className="w-full max-w-4xl max-h-[82vh] flex flex-col rounded bg-[#12141a] border border-[#2a2f3a] p-4 space-y-3 shadow-2xl text-xs">
+            <div className="flex items-center justify-between border-b border-[#1e2128] pb-2">
+              <span className="font-semibold text-white">
+                Живой лог релея PulseProxy ({relayLogs.length})
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={async () => {
+                    await invoke('clear_relay_logs');
+                    setRelayLogs([]);
+                  }}
+                  className="px-2 py-1 rounded bg-[#1c2029] hover:bg-[#252a36] text-[#c8cdd6]"
+                >
+                  Очистить
+                </button>
+                <button onClick={() => setShowRelayLogsModal(false)} className="text-[#7c828d] hover:text-white">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto border border-[#1e2128] rounded bg-[#090a0d]">
+              <table className="w-full text-left font-mono text-[11px]">
+                <thead className="sticky top-0 bg-[#111318] text-[#7c828d] border-b border-[#1e2128]">
+                  <tr>
+                    <th className="px-2 py-1.5">Процесс</th>
+                    <th className="px-2 py-1.5">Цель</th>
+                    <th className="px-2 py-1.5">Правило</th>
+                    <th className="px-2 py-1.5">Маршрут</th>
+                    <th className="px-2 py-1.5">RX/TX</th>
+                    <th className="px-2 py-1.5">Статус</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#171a21]">
+                  {relayLogs.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-3 py-6 text-center text-[#6c727f]">
+                        Соединений через релей пока нет. Подключи приложение к{' '}
+                        {engineStatus?.local_proxy_addr || '127.0.0.1:10880'} или включи WinDivert.
+                      </td>
+                    </tr>
+                  ) : (
+                    relayLogs.map((log) => (
+                      <tr key={log.id} className="hover:bg-[#14171f]">
+                        <td className="px-2 py-1 text-[#e4e6eb]">{log.process_name}</td>
+                        <td className="px-2 py-1 text-[#c8cdd6]">{log.target}</td>
+                        <td className="px-2 py-1 text-[#8e95a2]">{log.rule_name}</td>
+                        <td className="px-2 py-1 text-[#38bdf8]">{log.route}</td>
+                        <td className="px-2 py-1 text-[#8e95a2]">
+                          {formatTotalBytes(log.rx_bytes)} / {formatTotalBytes(log.tx_bytes)}
+                        </td>
+                        <td
+                          className={`px-2 py-1 ${
+                            log.status === 'ok'
+                              ? 'text-emerald-400'
+                              : log.status === 'blocked'
+                              ? 'text-amber-400'
+                              : 'text-rose-400'
+                          }`}
+                          title={log.error || ''}
+                        >
+                          {log.status}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
         </div>

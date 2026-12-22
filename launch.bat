@@ -1,9 +1,10 @@
 @echo off
-cd /d "%~dp0"
+setlocal
+set "APP_DIR=%~dp0"
+if "%APP_DIR:~-1%"=="\" set "APP_DIR=%APP_DIR:~0,-1%"
 taskkill /F /IM PulseProxy.exe >nul 2>&1
-netstat -ano | findstr ":1420 " >nul 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath \"$env:APP_DIR\PulseProxy.exe\" -WorkingDirectory \"$env:APP_DIR\" -Verb RunAs"
 if errorlevel 1 (
-    start "PulseProxy UI Server" /min node ./node_modules/vite/bin/vite.js --port 1420
-    timeout /t 2 /nobreak >nul
+    echo Failed to launch PulseProxy.exe as Administrator.
+    pause
 )
-start "" "%~dp0PulseProxy.exe"

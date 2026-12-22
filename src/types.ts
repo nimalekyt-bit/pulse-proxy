@@ -144,3 +144,47 @@ export interface SystemNetworkSnapshot {
   connections: RealSocketConnection[];
   per_exe_connections: Record<string, number>;
 }
+
+export interface EngineStatus {
+  running: boolean;
+  mode: 'stopped' | 'local_proxy_only' | 'transparent_windivert' | string;
+  local_proxy_addr: string;
+  transparent_port: number;
+  is_admin: boolean;
+  windivert_available: boolean;
+  windivert_path?: string | null;
+  windivert_notice?: string | null;
+  active_connections: number;
+  total_connections: number;
+  proxied_connections: number;
+  direct_connections: number;
+  blocked_connections: number;
+  failed_connections: number;
+  total_rx_bytes: number;
+  total_tx_bytes: number;
+}
+
+export interface RelayLogEntry {
+  id: number;
+  timestamp: number;
+  pid: number;
+  process_name: string;
+  target: string;
+  rule_name: string;
+  route: string;
+  protocol: string;
+  status: 'ok' | 'blocked' | 'error' | string;
+  rx_bytes: number;
+  tx_bytes: number;
+  error?: string | null;
+}
+
+export interface PpxImportResult {
+  proxies: ProxyNode[];
+  chains: ProxyChain[];
+  rules: RoutingRule[];
+  options: EngineAdvancedOptions;
+  default_rule_action: string;
+  has_encrypted_passwords: boolean;
+  warnings: string[];
+}

@@ -1,13 +1,15 @@
-# PulseProxy
+<p align="center">
+  <img src="docs/banner.png" alt="PulseProxy — Transparent Per-Application Proxy Router for Windows" width="100%" />
+</p>
 
-**Transparent Per-Application Proxy & Process Router for Windows 10/11**  
-Built with Rust, Tauri v2, React, TypeScript, and WinDivert Architecture
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3b82f6.svg" alt="License: MIT" /></a>
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6.svg" alt="Platform: Windows 10/11" />
+  <img src="https://img.shields.io/badge/Core-Rust%20%2B%20Tauri%20v2-1e293b.svg" alt="Core: Rust + Tauri v2" />
+  <img src="https://img.shields.io/badge/Driver-WinDivert%202.2%20Signed-22c55e.svg" alt="Driver: WinDivert 2.2" />
+</p>
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-3b82f6.svg)](LICENSE)
-[![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6.svg)](#)
-[![Core: Rust + Tauri v2](https://img.shields.io/badge/Core-Rust%20%2B%20Tauri%20v2-1e293b.svg)](#)
-
-**PulseProxy** — бесплатный маршрутизатор сетевого трафика приложений для Windows с открытым исходным кодом, разработанный как современная замена **Proxifier**. Позволяет перенаправлять TCP и UDP соединения любых процессов и директорий через прокси-серверы (`SOCKS5`, `SOCKS4`, `SOCKS4a`, `HTTPS`, `HTTP CONNECT`) и цепочки прокси без ручного поиска исполняемых файлов и без утечек DNS.
+**PulseProxy** — бесплатный маршрутизатор сетевого трафика приложений для Windows с открытым исходным кодом, разработанный как современная замена **Proxifier**. Работает через подписанный драйвер **WinDivert 2.2** (IP-swap NAT перехват без loopback-лагов), поддерживает **TLS SNI remote DNS**, цепочки прокси, профили `.ppx`, живой график RX/TX в системном трее и интерфейс `Connections / Traffic / Statistics / Log`.
 
 ---
 
