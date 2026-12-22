@@ -9,61 +9,71 @@
   <img src="https://img.shields.io/badge/Driver-WinDivert%202.2%20Signed-22c55e.svg" alt="Driver: WinDivert 2.2" />
 </p>
 
-**PulseProxy** — бесплатный маршрутизатор сетевого трафика приложений для Windows с открытым исходным кодом, разработанный как современная замена **Proxifier**. Работает через подписанный драйвер **WinDivert 2.2** (IP-swap NAT перехват без loopback-лагов), поддерживает **TLS SNI remote DNS**, цепочки прокси, профили `.ppx`, живой график RX/TX в системном трее и интерфейс `Connections / Traffic / Statistics / Log`.
+**PulseProxy** — бесплатный, открытый и быстрый маршрутизатор сетевого трафика приложений для **Windows 10/11**. Построен на **Rust + Tauri v2** и подписанном драйвере **WinDivert 2.2**: позволяет направлять трафик нужных программ и целых папок через `SOCKS5`, `SOCKS4`, `SOCKS4a`, `HTTP/HTTPS CONNECT` или цепочки прокси — без настройки прокси внутри самих приложений.
 
 ---
 
-## Сравнение возможностей с Proxifier
+## Ключевые возможности
 
-| Возможность | Proxifier (\$39.95) | PulseProxy (MIT / Free) |
-| :--- | :--- | :--- |
-| **Протоколы прокси** | SOCKS4, SOCKS4a, SOCKS5, HTTPS, HTTP | SOCKS4, SOCKS4a, SOCKS5 (TCP/UDP), HTTPS, HTTP CONNECT |
-| **Выбор процесса** | Ручной поиск `.exe` через проводник по системным папкам | **App Radar**: список активных процессов Windows с переключением в 1 клик |
-| **Лаунчеры и дочерние процессы** | Ручное добавление каждого `Launcher.exe`, `Updater.exe`, `Helper.exe` | **Folder Scope**: автоматическая привязка всех `.exe` внутри директории программы |
-| **Цепочки прокси (Proxy Chains)** | Simple Chain, Redundancy, Load Balancing | Simple Chain (Multi-Hop), Redundancy (Failover), Load Balancing |
-| **Диагностика прокси** | Встроенный Proxy Checker | Встроенный 3-этапный чекер (TCP Connect, Protocol Auth, Target Tunnel) |
-| **Разрешение DNS (Name Resolution)** | Auto-detect, Resolve through proxy, Exclusion list | Auto-detect, FakeIP Remote DNS (`198.18.0.0/15`), Local-first, Exclusion list |
-| **Совместимость профилей** | Формат `.ppx` (XML) | Нативный импорт и экспорт профилей `.ppx` (XML) |
-| **Системный перехват** | Services & Other Users, Loop Detection | Services & Other Users (`SYSTEM`), Loop Detection, Kill Switch |
-| **Импорт списков прокси** | Поштучный ввод через модальные окна | Массовый парсинг из буфера обмена (`protocol://user:pass@ip:port#Tag`, `ip:port:user:pass`) |
+| Возможность | Описание |
+| :--- | :--- |
+| **Прозрачный перехват (WinDivert 2.2)** | IP-swap NAT на уровне сети Windows без loopback-проблем; перехватывает только нужные процессы по правилам |
+| **TLS SNI Remote DNS** | Извлекает доменное имя из TLS ClientHello и передаёт его в SOCKS5 (`ATYP=0x03`) для удалённого резолва без утечек и отравления DNS |
+| **Протоколы прокси** | `SOCKS5` (RFC 1928/1929 с авторизацией), `SOCKS4`, `SOCKS4a`, `HTTP` / `HTTPS CONNECT` |
+| **App Radar и Folder Scope** | Сканер запущенных процессов Windows (`ToolHelp32`) с привязкой в 1 клик и правилами на целую директорию программы |
+| **Цепочки прокси (Proxy Chains)** | `Simple Chain` (multi-hop), `Redundancy` (авто-failover) и `Load Balancing` (round-robin) |
+| **Гибкий движок правил** | Приоритетный список правил с поддержкой wildcard-масок, полных путей, портов, IPv4 CIDR и диапазонов IP |
+| **Диагностика (Proxy Checker)** | 3-этапная реальная проверка: TCP Connect → Protocol Handshake & Auth → Target Tunnel |
+| **Трей с живым графиком** | Обновляемая каждую секунду иконка RX/TX (32×32) в системном трее с меню управления режимами и трафиком |
+| **Лог и статистика в реальном времени** | Вкладки `Connections`, `Traffic`, `Statistics` и `Log` с реальными байтами RX/TX, PID, SNI-доменами и Kill Switch |
+| **Совместимость с профилями `.ppx`** | Нативный импорт и экспорт XML-профилей формата `.ppx` |
+| **Массовый импорт прокси** | Быстрый парсинг списков из буфера обмена (`protocol://user:pass@ip:port#Tag`, `ip:port:user:pass`) |
 
 ---
 
-## Архитектура перехвата трафика
+## Архитектура
 
 ```mermaid
 flowchart LR
     subgraph Apps["Приложения Windows"]
-        A1["Discord.exe (TCP + UDP)"]
-        A2["chrome.exe (TCP / HTTPS)"]
-        A3["cs2.exe (Game UDP)"]
+        A1["Browser.exe (HTTPS)"]
+        A2["IDE / CLI (API)"]
+        A3["Custom App (TCP)"]
     end
 
-    subgraph Kernel["Уровень ядра / WFP"]
-        WD["WinDivert 2.2 Signed Driver\n(SOCKET + NETWORK Layer)"]
+    subgraph Kernel["Перехват (WinDivert 2.2)"]
+        WD["WinDivert 2.2 Signed Driver\n(IP-swap NAT, priority 500)"]
     end
 
     subgraph Engine["Ядро PulseProxy (Rust)"]
-        Radar["Win32 Process & Folder Tracker"]
-        DNS["FakeIP DNS Pool (198.18.0.0/15)"]
-        Rules["Priority Rule Engine & Kill Switch"]
-        Relay["Transparent SOCKS4/4a/5 & HTTP Relay"]
+        Radar["Win32 Process & PID Lookup"]
+        SNI["TLS SNI Extractor"]
+        Rules["Rule Engine & Kill Switch"]
+        Relay["SOCKS4/4a/5 & HTTP CONNECT Relay"]
     end
 
     subgraph Outbound["Маршруты"]
-        P1["Single Proxy (SOCKS / HTTPS)"]
-        P2["Proxy Chain (Multi-Hop / Failover)"]
+        P1["Single Proxy (SOCKS / HTTP)"]
+        P2["Proxy Chain (Multi-Hop / Failover / LB)"]
         D["Direct / Block"]
     end
 
     A1 & A2 & A3 --> WD
-    WD --> Radar
-    Radar --> DNS
-    DNS --> Rules
-    Rules --> Relay
+    WD --> Radar --> SNI --> Rules --> Relay
     Rules --> D
     Relay --> P1 & P2
 ```
+
+---
+
+## Установка и запуск
+
+1. Скачайте последний релиз со страницы [Releases](https://github.com/nimalekyt-bit/pulse-proxy/releases/latest):
+   - **`PulseProxy_1.0.0_x64.msi`** — установщик для Windows (включает подписанные `WinDivert.dll` и `WinDivert64.sys`).
+   - **`PulseProxy-1.0.0-win-x64-portable.zip`** — portable-сборка (запускайте `launch.bat` от имени администратора).
+2. Для прозрачного перехвата трафика запускайте **PulseProxy от имени администратора**.
+3. Конфигурация пользователя хранится локально в `%APPDATA%\PulseProxy\config.json`.
+4. Логи движка пишутся в `%APPDATA%\PulseProxy\engine.log`.
 
 ---
 
@@ -71,22 +81,23 @@ flowchart LR
 
 ```text
 pulse-proxy/
-├── src-tauri/                  # Сетевое ядро и системный бэкенд (Rust)
-│   ├── Cargo.toml
-│   ├── tauri.conf.json
+├── docs/banner.png             # Фирменный баннер README
+├── public/logo.png             # Логотип для интерфейса и favicon
+├── src-tauri/                  # Сетевое ядро и системный бэкенд (Rust + Tauri v2)
+│   ├── resources/              # Подписанные WinDivert.dll и WinDivert64.sys
+│   ├── icons/                  # Иконки приложения (.ico / .png)
 │   └── src/
-│       ├── lib.rs              # Tauri IPC команды и состояние движка
-│       ├── main.rs             # Точка входа приложения
-│       ├── process_radar.rs    # Win32 ToolHelp32 сканер процессов и путей папок
-│       ├── proxy_engine.rs     # SOCKS4/4a/5/HTTP чекер, цепочки прокси и парсер
-│       ├── ppx_profile.rs      # Движок правил и импорт/экспорт профилей Proxifier (.ppx)
-│       └── fake_dns.rs         # FakeIP DNS-резолвер (198.18.0.0/15)
-├── src/                        # Пользовательский интерфейс (React + TypeScript + Tailwind)
-│   ├── App.tsx                 # Основное окно управления
-│   ├── types.ts                # Типы данных и контракты IPC
-│   ├── styles.css              # Стили интерфейса
-│   └── main.tsx                # Инициализация React
-└── package.json
+│       ├── lib.rs              # Tauri IPC команды и системный трей
+│       ├── windivert_engine.rs # WinDivert 2.2 IP-swap NAT перехватчик
+│       ├── relay_engine.rs     # Локальный SOCKS5/HTTP и прозрачный TCP-релей + TLS SNI
+│       ├── proxy_engine.rs     # Протоколы SOCKS4/4a/5/HTTP, цепочки и 3-этапный чекер
+│       ├── ppx_profile.rs      # Движок правил и импорт/экспорт профилей .ppx
+│       ├── process_radar.rs    # Win32 ToolHelp32 сканер процессов
+│       ├── net_telemetry.rs    # Реальная статистика сокетов и NIC (iphlpapi.dll)
+│       ├── tray_graph.rs       # Рендер живого RX/TX графика для системного трея
+│       ├── fake_dns.rs         # FakeIP таблица (198.18.0.0/15)
+│       └── config_store.rs     # Сохранение и загрузка %APPDATA%\PulseProxy\config.json
+└── src/                        # Интерфейс (React + TypeScript + Tailwind)
 ```
 
 ---
@@ -98,20 +109,15 @@ pulse-proxy/
 * **Rust** `>= 1.85` (`x86_64-pc-windows-msvc`)
 * **WebView2 Runtime** (предустановлен в Windows 10/11)
 
-### Запуск в режиме разработки
 ```bash
 git clone https://github.com/nimalekyt-bit/pulse-proxy.git
 cd pulse-proxy
 npm install
 
-# Запуск интерфейса или полноценного окна Tauri
-npm run dev
-# или
+# Разработка
 npm run tauri dev
-```
 
-### Сборка релизного бинарника
-```bash
+# Релизная сборка
 npm run tauri build
 ```
 

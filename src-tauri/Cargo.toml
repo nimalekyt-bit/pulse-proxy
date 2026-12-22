@@ -1,7 +1,7 @@
 [package]
 name = "pulse-proxy"
 version = "1.0.0"
-description = "Modern, free & open-source Proxifier alternative for Windows"
+description = "Transparent per-application proxy and process router for Windows"
 authors = ["Nikita Kuznetsov <nimalekyt@gmail.com>"]
 license = "MIT"
 repository = "https://github.com/nimalekyt-bit/pulse-proxy"

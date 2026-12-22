@@ -590,7 +590,7 @@ fn relay_resolved_target(
     stats: Arc<SharedRelayStats>,
 ) {
     // Peek/read initial TLS ClientHello (e.g. port 443) so we can pass the real hostname (SNI)
-    // to SOCKS5 remote DNS — exact 1:1 Proxifier behavior!
+    // to SOCKS5 remote DNS (ATYP=0x03) without DNS leaks.
     let mut initial_buf = Vec::new();
     let mut effective_host = target_ip.to_string();
     if target_port == 443 {

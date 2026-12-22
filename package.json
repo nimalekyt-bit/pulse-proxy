@@ -2,7 +2,7 @@
   "name": "pulse-proxy",
   "private": false,
   "version": "1.0.0",
-  "description": "Modern, free & open-source Proxifier alternative for Windows with 1-Click App Radar, Folder-Scope proxying, FakeIP DNS leak guard & Kill Switch.",
+  "description": "Free & open-source transparent per-application proxy and process router for Windows (WinDivert 2.2, TLS SNI, SOCKS5/HTTP CONNECT, Proxy Chains, Kill Switch).",
   "license": "MIT",
   "repository": {
     "type": "git",

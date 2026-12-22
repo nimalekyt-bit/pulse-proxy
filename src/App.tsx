@@ -1743,7 +1743,7 @@ export default function App() {
             )}
           </div>
 
-          {/* PERSISTENT BOTTOM DOCK: PROXIFIER-STYLE TABS (Connections / Traffic / Statistics / Log) */}
+          {/* PERSISTENT BOTTOM DOCK: Connections / Traffic / Statistics / Log */}
           <section
             className={`border-t border-[#1e2128] bg-[#0d0f13] flex flex-col shrink-0 transition-all ${
               bottomDockOpen ? 'h-[235px]' : 'h-8'
@@ -1960,7 +1960,7 @@ export default function App() {
                   <div className="py-8 text-center text-[#6c727f]">
                     Лог релея пуст. Запусти движок (и направь приложение на{' '}
                     {engineStatus?.local_proxy_addr || '127.0.0.1:10880'} или подключи WinDivert),
-                    чтобы видеть реальные события в формате Proxifier.
+                    чтобы видеть реальные события маршрутизации в журнале.
                   </div>
                 ) : (
                   relayLogs.map((log) => {
@@ -1992,7 +1992,7 @@ export default function App() {
         </div>
       </div>
 
-      {/* PROXIFIER-STYLE STATUS BAR */}
+      {/* STATUS BAR */}
       <footer className="h-6 px-3 bg-[#0f1115] border-t border-[#1e2128] flex items-center justify-between text-[11px] font-mono text-[#8e95a2] shrink-0">
         <div className="flex items-center gap-2">
           <span
@@ -2244,7 +2244,7 @@ export default function App() {
         <div className="fixed inset-0 bg-black/75 flex items-center justify-center p-4 z-50">
           <div className="w-full max-w-2xl rounded bg-[#12141a] border border-[#2a2f3a] p-4 space-y-3 shadow-2xl text-xs">
             <div className="flex items-center justify-between border-b border-[#1e2128] pb-2">
-              <span className="font-semibold text-white">Профиль Proxifier (.ppx XML)</span>
+              <span className="font-semibold text-white">Экспорт профиля (.ppx XML)</span>
               <button onClick={() => setPpxXmlModal(null)} className="text-[#7c828d] hover:text-white">
                 <X className="w-4 h-4" />
               </button>
@@ -2281,7 +2281,7 @@ export default function App() {
         <div className="fixed inset-0 bg-black/75 flex items-center justify-center p-4 z-50">
           <div className="w-full max-w-2xl rounded bg-[#12141a] border border-[#2a2f3a] p-4 space-y-3 shadow-2xl text-xs">
             <div className="flex items-center justify-between border-b border-[#1e2128] pb-2">
-              <span className="font-semibold text-white">Импорт профиля Proxifier (.ppx XML)</span>
+              <span className="font-semibold text-white">Импорт профиля (.ppx XML)</span>
               <button onClick={() => setPpxImportModal(false)} className="text-[#7c828d] hover:text-white">
                 <X className="w-4 h-4" />
               </button>

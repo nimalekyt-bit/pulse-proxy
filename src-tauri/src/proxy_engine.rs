@@ -20,7 +20,7 @@ pub struct ProxyNode {
     pub country: String,
 }
 
-/// Proxy Chain types matching Proxifier's 3 chain modes:
+/// Proxy Chain modes:
 /// - "simple": Sequential Multi-hop (Proxy 1 -> Proxy 2 -> ... -> Target)
 /// - "redundancy": Failover / Backup (Primary proxy; if down, next in list)
 /// - "load_balancing": Distribute connections across healthy proxies in the chain
@@ -42,7 +42,7 @@ pub struct DiagnosticStage {
     pub detail: String,
 }
 
-/// Full 3-stage diagnostic report like Proxifier's Proxy Checker tool
+/// Full 3-stage diagnostic report for Proxy Checker
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProxyDiagnosticReport {
     pub proxy_id: String,
@@ -550,7 +550,7 @@ pub fn dial_through_chain(
     }
 }
 
-/// Runs a 3-stage Proxifier-grade proxy diagnostic test with REAL response validation:
+/// Runs a 3-stage proxy diagnostic test with real response validation:
 /// Stage 1: TCP Connection to Proxy Server
 /// Stage 2: Protocol Handshake & Authentication (SOCKS5 / SOCKS4 / SOCKS4a / HTTP CONNECT)
 /// Stage 3: Relay Test through Proxy to target host

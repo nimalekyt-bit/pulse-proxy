@@ -48,7 +48,7 @@ pub struct PpxImportResult {
     pub warnings: Vec<String>,
 }
 
-/// Evaluates a connection against ordered rules (matching Proxifier's top-to-bottom rule engine).
+/// Evaluates a connection against ordered rules (top-to-bottom priority matching).
 pub fn evaluate_connection(
     process_name: &str,
     target_host: &str,
@@ -373,10 +373,10 @@ fn extract_all_blocks<'a>(xml: &'a str, tag: &str) -> Vec<(String, &'a str)> {
     results
 }
 
-/// Imports an authentic Proxifier `.ppx` XML profile into PulseProxy structures.
+/// Imports a `.ppx` XML profile into PulseProxy structures.
 pub fn import_proxifier_ppx(xml: &str) -> Result<PpxImportResult, String> {
     if !xml.contains("<ProxifierProfile") {
-        return Err("Файл не похож на профиль Proxifier (.ppx): отсутствует тег <ProxifierProfile>".to_string());
+        return Err("Неверный формат профиля (.ppx): отсутствует корневой тег XML".to_string());
     }
 
     let mut warnings = Vec::new();
@@ -482,7 +482,7 @@ pub fn import_proxifier_ppx(xml: &str) -> Result<PpxImportResult, String> {
 
         let label = extract_tag_content(body, "Label")
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| format!("Proxifier #{} ({}:{})", orig_id, host, port));
+            .unwrap_or_else(|| format!("Imported #{} ({}:{})", orig_id, host, port));
 
         let new_id = format!("proxy-{}", orig_id);
         proxy_id_map.insert(orig_id, new_id.clone());
@@ -631,7 +631,7 @@ pub fn import_proxifier_ppx(xml: &str) -> Result<PpxImportResult, String> {
     })
 }
 
-/// Exports current configuration into authentic Proxifier `.ppx` XML format.
+/// Exports current configuration into standard `.ppx` XML profile format.
 pub fn export_proxifier_ppx(
     proxies: &[ProxyNode],
     chains: &[ProxyChain],
