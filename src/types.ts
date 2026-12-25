@@ -145,6 +145,14 @@ export interface SystemNetworkSnapshot {
   per_exe_connections: Record<string, number>;
 }
 
+export interface ProxyHealthSnapshot {
+  proxy_id: string;
+  status: 'online' | 'offline' | string;
+  latency_ms?: number | null;
+  last_error?: string | null;
+  last_checked: number;
+}
+
 export interface EngineStatus {
   running: boolean;
   mode: 'stopped' | 'local_proxy_only' | 'transparent_windivert' | string;
@@ -162,6 +170,7 @@ export interface EngineStatus {
   failed_connections: number;
   total_rx_bytes: number;
   total_tx_bytes: number;
+  proxy_health?: ProxyHealthSnapshot[];
 }
 
 export interface RelayLogEntry {

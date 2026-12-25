@@ -32,6 +32,15 @@ pub struct RelayLogEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProxyHealthSnapshot {
+    pub proxy_id: String,
+    pub status: String, // "online" | "offline"
+    pub latency_ms: Option<u32>,
+    pub last_error: Option<String>,
+    pub last_checked: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineStatus {
     pub running: bool,
     pub mode: String, // "stopped" | "local_proxy_only" | "transparent_windivert"
@@ -49,6 +58,7 @@ pub struct EngineStatus {
     pub failed_connections: u64,
     pub total_rx_bytes: u64,
     pub total_tx_bytes: u64,
+    pub proxy_health: Vec<ProxyHealthSnapshot>,
 }
 
 struct SharedRelayStats {
@@ -62,6 +72,7 @@ struct SharedRelayStats {
     total_tx_bytes: AtomicU64,
     next_log_id: AtomicU64,
     rr_counter: AtomicUsize,
+    proxy_health: Mutex<HashMap<String, ProxyHealthSnapshot>>,
 }
 
 impl SharedRelayStats {
@@ -77,6 +88,22 @@ impl SharedRelayStats {
             total_tx_bytes: AtomicU64::new(0),
             next_log_id: AtomicU64::new(1),
             rr_counter: AtomicUsize::new(0),
+            proxy_health: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn record_proxy_result(&self, proxy_id: &str, ok: bool, latency_ms: Option<u32>, err: Option<String>) {
+        if let Ok(mut map) = self.proxy_health.lock() {
+            map.insert(
+                proxy_id.to_string(),
+                ProxyHealthSnapshot {
+                    proxy_id: proxy_id.to_string(),
+                    status: if ok { "online".to_string() } else { "offline".to_string() },
+                    latency_ms: if ok { latency_ms } else { None },
+                    last_error: if ok { None } else { err },
+                    last_checked: now_unix_secs(),
+                },
+            );
         }
     }
 }
@@ -120,6 +147,13 @@ impl RelayEngineManager {
         };
         let notice = self.windivert_notice.lock().ok().and_then(|n| n.clone());
 
+        let proxy_health = self
+            .stats
+            .proxy_health
+            .lock()
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default();
+
         EngineStatus {
             running,
             mode,
@@ -137,6 +171,7 @@ impl RelayEngineManager {
             failed_connections: self.stats.failed_connections.load(Ordering::Relaxed),
             total_rx_bytes: self.stats.total_rx_bytes.load(Ordering::Relaxed),
             total_tx_bytes: self.stats.total_tx_bytes.load(Ordering::Relaxed),
+            proxy_health,
         }
     }
 
@@ -812,12 +847,16 @@ fn open_routed_upstream(
         } else {
             format!("{} ({})", node.name, hp)
         };
+        let dial_start = std::time::Instant::now();
         match dial_through_node(node, target_host, target_port, timeout) {
             Ok(s) => {
+                let rtt = (dial_start.elapsed().as_millis() as u32).max(1);
+                stats.record_proxy_result(&node.id, true, Some(rtt), None);
                 stats.proxied_connections.fetch_add(1, Ordering::Relaxed);
                 return (Some(s), eval.matched_rule_name, label, "ok".to_string(), None);
             }
             Err(e) => {
+                stats.record_proxy_result(&node.id, false, None, Some(e.clone()));
                 if !cfg.options.kill_switch_on_failure {
                     if let Ok(s) = dial_direct(target_host, target_port, timeout) {
                         stats.direct_connections.fetch_add(1, Ordering::Relaxed);

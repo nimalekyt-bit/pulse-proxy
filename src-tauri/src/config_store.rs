@@ -59,7 +59,12 @@ fn config_file_path() -> PathBuf {
 pub fn load_config_from_disk() -> PulseProxyConfig {
     let path = config_file_path();
     if let Ok(raw) = fs::read_to_string(&path) {
-        if let Ok(cfg) = serde_json::from_str::<PulseProxyConfig>(&raw) {
+        if let Ok(mut cfg) = serde_json::from_str::<PulseProxyConfig>(&raw) {
+            // Never trust cached runtime health/latency across restarts.
+            for p in &mut cfg.proxies {
+                p.status = "untested".to_string();
+                p.latency_ms = None;
+            }
             return cfg;
         }
     }
@@ -68,7 +73,13 @@ pub fn load_config_from_disk() -> PulseProxyConfig {
 
 pub fn save_config_to_disk(cfg: &PulseProxyConfig) -> Result<(), String> {
     let path = config_file_path();
-    let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    // Strip volatile runtime fields (status, latency_ms) so stale pings are never persisted.
+    let mut clean = cfg.clone();
+    for p in &mut clean.proxies {
+        p.status = "untested".to_string();
+        p.latency_ms = None;
+    }
+    let json = serde_json::to_string_pretty(&clean).map_err(|e| e.to_string())?;
     fs::write(path, json).map_err(|e| e.to_string())
 }
 

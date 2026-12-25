@@ -197,12 +197,41 @@ export default function App() {
       try {
         const cfg = await invoke<PulseProxyConfig>('load_user_config');
         if (cfg) {
-          setProxies(cfg.proxies || []);
+          const cleanProxies: ProxyNode[] = (cfg.proxies || []).map((p) => ({
+            ...p,
+            status: 'untested',
+            latency_ms: null,
+          }));
+          setProxies(cleanProxies);
           setChains(cfg.chains || []);
           setRules(cfg.rules || []);
           setDefaultRuleAction(cfg.default_rule_action || 'direct');
           setSavedBindings(cfg.app_bindings || {});
           if (cfg.options) setAdvOptions(cfg.options);
+          // Immediately probe every loaded proxy against the real network on startup
+          cleanProxies.forEach((p) => {
+            invoke<ProxyProbeResult>('probe_proxy', { node: p })
+              .then((res) => {
+                setProxies((prev) =>
+                  prev.map((item) =>
+                    item.id === p.id
+                      ? {
+                          ...item,
+                          status: res.reachable ? 'online' : 'offline',
+                          latency_ms: res.reachable ? res.latency_ms ?? null : null,
+                        }
+                      : item
+                  )
+                );
+              })
+              .catch(() => {
+                setProxies((prev) =>
+                  prev.map((item) =>
+                    item.id === p.id ? { ...item, status: 'offline', latency_ms: null } : item
+                  )
+                );
+              });
+          });
         }
       } catch {
         // First run or standalone
@@ -658,6 +687,44 @@ export default function App() {
     }
   };
 
+  const proxiesRef = useRef<ProxyNode[]>(proxies);
+  useEffect(() => {
+    proxiesRef.current = proxies;
+  }, [proxies]);
+
+  // Automatic real health-check every 30s so expired/dead proxies turn offline automatically
+  useEffect(() => {
+    if (!configLoaded) return;
+    const interval = setInterval(() => {
+      const list = proxiesRef.current;
+      list.forEach((p) => {
+        if (p.status === 'testing') return;
+        invoke<ProxyProbeResult>('probe_proxy', { node: p })
+          .then((res) => {
+            setProxies((prev) =>
+              prev.map((item) =>
+                item.id === p.id
+                  ? {
+                      ...item,
+                      status: res.reachable ? 'online' : 'offline',
+                      latency_ms: res.reachable ? res.latency_ms ?? null : null,
+                    }
+                  : item
+              )
+            );
+          })
+          .catch(() => {
+            setProxies((prev) =>
+              prev.map((item) =>
+                item.id === p.id ? { ...item, status: 'offline', latency_ms: null } : item
+              )
+            );
+          });
+      });
+    }, 30000);
+    return () => clearInterval(interval);
+  }, [configLoaded]);
+
   useEffect(() => {
     let active = true;
     const pollEngine = async () => {
@@ -665,6 +732,23 @@ export default function App() {
         const st = await invoke<EngineStatus>('get_engine_status');
         if (!active) return;
         setEngineStatus(st);
+        if (st.proxy_health && st.proxy_health.length > 0) {
+          setProxies((prev) => {
+            let changed = false;
+            const next = prev.map((p) => {
+              const h = st.proxy_health!.find((x) => x.proxy_id === p.id);
+              if (!h || p.status === 'testing') return p;
+              const nextStatus: ProxyNode['status'] = h.status === 'online' ? 'online' : 'offline';
+              const nextLatency = h.status === 'online' ? h.latency_ms ?? null : null;
+              if (p.status !== nextStatus || p.latency_ms !== nextLatency) {
+                changed = true;
+                return { ...p, status: nextStatus, latency_ms: nextLatency };
+              }
+              return p;
+            });
+            return changed ? next : prev;
+          });
+        }
         if (st.running || showRelayLogsModal) {
           const logs = await invoke<RelayLogEntry[]>('get_relay_logs');
           if (active) setRelayLogs(logs);
@@ -856,7 +940,7 @@ export default function App() {
                 </span>
               </div>
               <div className="flex items-center justify-between text-[10px] text-[#6c727f]">
-                <span>Всего за сессию:</span>
+                <span>Весь трафик ПК (NIC):</span>
                 <span>{formatTotalBytes(netSnapshot.total_rx_bytes)}</span>
               </div>
             </div>
@@ -1289,7 +1373,15 @@ export default function App() {
                             {proxy.status === 'online' ? (
                               <span className="text-emerald-400">ONLINE</span>
                             ) : proxy.status === 'offline' ? (
-                              <span className="text-rose-400">OFFLINE</span>
+                              <span
+                                className="text-rose-400 cursor-help"
+                                title={
+                                  engineStatus?.proxy_health?.find((h) => h.proxy_id === proxy.id)
+                                    ?.last_error || 'Прокси недоступен'
+                                }
+                              >
+                                OFFLINE
+                              </span>
                             ) : (
                               <span className="text-amber-400">...</span>
                             )}

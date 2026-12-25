@@ -18,6 +18,7 @@ pub struct NatEntry {
     pub full_path: String,
     pub action: String,
     pub rule_name: String,
+    pub last_seen: u64,
 }
 
 /// Keyed by client ephemeral TCP port (`u16`).
@@ -421,11 +422,20 @@ where
                             let existing = nat_table
                                 .lock()
                                 .ok()
-                                .and_then(|m| m.get(&src_port).cloned())
-                                .filter(|e| {
-                                    e.orig_src_ip == src_ip
-                                        && e.orig_dst_ip == dst_ip
-                                        && e.orig_dst_port == dst_port
+                                .and_then(|mut m| {
+                                    let entry = m.get_mut(&src_port)?;
+                                    if entry.orig_src_ip == src_ip
+                                        && entry.orig_dst_ip == dst_ip
+                                        && entry.orig_dst_port == dst_port
+                                    {
+                                        entry.last_seen = SystemTime::now()
+                                            .duration_since(UNIX_EPOCH)
+                                            .map(|d| d.as_secs())
+                                            .unwrap_or(entry.last_seen);
+                                        Some(entry.clone())
+                                    } else {
+                                        None
+                                    }
                                 });
 
                             if let Some(e) = existing {
@@ -472,8 +482,13 @@ where
                                         drop_packet = true;
                                     } else if action != "direct" {
                                         if let Ok(mut map) = nat_table.lock() {
+                                            let now = SystemTime::now()
+                                                .duration_since(UNIX_EPOCH)
+                                                .map(|d| d.as_secs())
+                                                .unwrap_or(0);
                                             if map.len() > 16_000 {
-                                                map.clear();
+                                                // Prune only stale entries older than 10 minutes instead of dropping live flows
+                                                map.retain(|_, v| now.saturating_sub(v.last_seen) < 600);
                                             }
                                             map.insert(
                                                 src_port,
@@ -486,6 +501,7 @@ where
                                                     full_path,
                                                     action,
                                                     rule_name,
+                                                    last_seen: now,
                                                 },
                                             );
                                         }
