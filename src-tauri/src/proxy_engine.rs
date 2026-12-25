@@ -494,6 +494,31 @@ pub fn dial_through_chain(
     timeout: Duration,
     rr_counter: &AtomicUsize,
 ) -> Result<TcpStream, String> {
+    dial_through_chain_with_health(
+        chain,
+        proxies,
+        target_host,
+        target_port,
+        timeout,
+        rr_counter,
+        |_, _, _, _| {},
+    )
+}
+
+/// Opens a TCP tunnel through a `ProxyChain` and invokes `on_node_result(proxy_id, ok, latency_ms, err)`
+/// for every hop attempted so live proxy health stays accurate across failover & multi-hop chains.
+pub fn dial_through_chain_with_health<F>(
+    chain: &ProxyChain,
+    proxies: &[ProxyNode],
+    target_host: &str,
+    target_port: u16,
+    timeout: Duration,
+    rr_counter: &AtomicUsize,
+    mut on_node_result: F,
+) -> Result<TcpStream, String>
+where
+    F: FnMut(&str, bool, Option<u32>, Option<String>),
+{
     let nodes: Vec<&ProxyNode> = chain
         .proxy_ids
         .iter()
@@ -512,15 +537,32 @@ pub fn dial_through_chain(
 
     match chain.chain_type.as_str() {
         "simple" => {
-            // Sequential multi-hop: connect to nodes[0], then tunnel through each hop to the next, finally to target.
-            let mut stream = dial_direct(&nodes[0].host, nodes[0].port, effective_timeout)?;
+            let t0 = Instant::now();
+            let mut stream = match dial_direct(&nodes[0].host, nodes[0].port, effective_timeout) {
+                Ok(s) => s,
+                Err(e) => {
+                    on_node_result(&nodes[0].id, false, None, Some(e.clone()));
+                    return Err(e);
+                }
+            };
             for i in 0..nodes.len() {
                 let (next_host, next_port) = if i + 1 < nodes.len() {
                     (nodes[i + 1].host.as_str(), nodes[i + 1].port)
                 } else {
                     (target_host, target_port)
                 };
-                handshake_on_stream(&mut stream, nodes[i], next_host, next_port)?;
+                let hop_start = Instant::now();
+                match handshake_on_stream(&mut stream, nodes[i], next_host, next_port) {
+                    Ok(()) => {
+                        let rtt = (hop_start.elapsed().as_millis() as u32).max(1);
+                        on_node_result(&nodes[i].id, true, Some(rtt), None);
+                    }
+                    Err(e) => {
+                        on_node_result(&nodes[i].id, false, None, Some(e.clone()));
+                        let _ = t0;
+                        return Err(e);
+                    }
+                }
             }
             Ok(stream)
         }
@@ -529,20 +571,35 @@ pub fn dial_through_chain(
             let mut last_err = String::new();
             for offset in 0..nodes.len() {
                 let node = nodes[(start + offset) % nodes.len()];
+                let hop_start = Instant::now();
                 match dial_through_node(node, target_host, target_port, effective_timeout) {
-                    Ok(s) => return Ok(s),
-                    Err(e) => last_err = e,
+                    Ok(s) => {
+                        let rtt = (hop_start.elapsed().as_millis() as u32).max(1);
+                        on_node_result(&node.id, true, Some(rtt), None);
+                        return Ok(s);
+                    }
+                    Err(e) => {
+                        on_node_result(&node.id, false, None, Some(e.clone()));
+                        last_err = e;
+                    }
                 }
             }
             Err(format!("All load-balanced proxies in '{}' failed: {}", chain.name, last_err))
         }
         _ => {
-            // "redundancy" / failover
             let mut last_err = String::new();
             for node in nodes {
+                let hop_start = Instant::now();
                 match dial_through_node(node, target_host, target_port, effective_timeout) {
-                    Ok(s) => return Ok(s),
-                    Err(e) => last_err = e,
+                    Ok(s) => {
+                        let rtt = (hop_start.elapsed().as_millis() as u32).max(1);
+                        on_node_result(&node.id, true, Some(rtt), None);
+                        return Ok(s);
+                    }
+                    Err(e) => {
+                        on_node_result(&node.id, false, None, Some(e.clone()));
+                        last_err = e;
+                    }
                 }
             }
             Err(format!("All failover proxies in '{}' failed: {}", chain.name, last_err))

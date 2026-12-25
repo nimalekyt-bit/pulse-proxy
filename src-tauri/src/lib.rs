@@ -1,11 +1,15 @@
+pub mod autostart;
 pub mod config_store;
+pub mod dns_intercept;
 pub mod fake_dns;
 pub mod net_telemetry;
 pub mod ppx_profile;
 pub mod process_radar;
+pub mod profiles;
 pub mod proxy_engine;
 pub mod relay_engine;
 pub mod tray_graph;
+pub mod udp_relay;
 pub mod windivert_engine;
 
 use config_store::{
@@ -18,15 +22,19 @@ use ppx_profile::{
     import_proxifier_ppx,
 };
 use process_radar::{DetectedApp, build_pid_to_exe_map, scan_running_apps};
+use profiles::{
+    ProfileInfo, delete_named_profile, ensure_default_profile, get_active_profile_name,
+    list_profiles as read_profiles_list, load_named_profile, save_named_profile,
+};
 use proxy_engine::{
     ProxyChain, ProxyDiagnosticReport, ProxyNode, ProxyProbeResult, parse_clipboard_proxies,
     probe_proxy_node, run_full_proxy_diagnostics,
 };
 use relay_engine::{EngineStatus, RelayEngineManager, RelayLogEntry};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{
-    Manager, State,
+    AppHandle, Emitter, Manager, State,
     image::Image,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -34,10 +42,105 @@ use tauri::{
 use tray_graph::{TRAY_ICON_SIZE, TrafficDisplayMode, TrayTrafficState};
 
 pub struct AppEngineState {
-    pub fake_dns: Mutex<FakeDnsResolver>,
+    pub fake_dns: Arc<Mutex<FakeDnsResolver>>,
     pub telemetry: Mutex<NetTelemetryTracker>,
     pub relay: RelayEngineManager,
     pub tray_state: Mutex<TrayTrafficState>,
+    pub tray_lang: Mutex<String>,
+}
+
+fn build_tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let state = app.state::<AppEngineState>();
+    let is_ru = state
+        .tray_lang
+        .lock()
+        .map(|l| l.as_str() == "ru")
+        .unwrap_or(true);
+    let (show_traffic, traffic_mode) = state
+        .tray_state
+        .lock()
+        .map(|ts| (ts.show_traffic, ts.traffic_mode))
+        .unwrap_or((true, TrafficDisplayMode::Both));
+
+    let lbl_open = if is_ru { "Открыть PulseProxy" } else { "Open PulseProxy" };
+    let lbl_profiles = if is_ru { "Профили" } else { "Profiles" };
+    let lbl_show_traffic = if is_ru { "Показывать трафик" } else { "Show Traffic" };
+    let lbl_traffic_type = if is_ru { "Тип трафика" } else { "Traffic Type" };
+    let lbl_both = if is_ru { "Входящий и исходящий" } else { "Incoming & Outgoing" };
+    let lbl_rx = if is_ru { "Входящий (RX)" } else { "Incoming (RX)" };
+    let lbl_tx = if is_ru { "Исходящий (TX)" } else { "Outgoing (TX)" };
+    let lbl_toggle = if is_ru { "Запустить / Остановить движок" } else { "Start / Stop Engine" };
+    let lbl_exit = if is_ru { "Выход" } else { "Exit" };
+
+    let open_item = MenuItem::with_id(app, "open", lbl_open, true, None::<&str>)?;
+
+    let profiles_list = read_profiles_list();
+    let profiles_menu = Submenu::new(app, lbl_profiles, true)?;
+    for p in profiles_list {
+        let item_id = format!("profile::{}", p.name);
+        let item = CheckMenuItem::with_id(app, item_id, &p.name, true, p.active, None::<&str>)?;
+        profiles_menu.append(&item)?;
+    }
+
+    let show_traffic_item =
+        CheckMenuItem::with_id(app, "show_traffic", lbl_show_traffic, true, show_traffic, None::<&str>)?;
+
+    let mode_both = CheckMenuItem::with_id(
+        app,
+        "mode_both",
+        lbl_both,
+        true,
+        traffic_mode == TrafficDisplayMode::Both,
+        None::<&str>,
+    )?;
+    let mode_rx = CheckMenuItem::with_id(
+        app,
+        "mode_rx",
+        lbl_rx,
+        true,
+        traffic_mode == TrafficDisplayMode::Incoming,
+        None::<&str>,
+    )?;
+    let mode_tx = CheckMenuItem::with_id(
+        app,
+        "mode_tx",
+        lbl_tx,
+        true,
+        traffic_mode == TrafficDisplayMode::Outgoing,
+        None::<&str>,
+    )?;
+    let traffic_type_menu =
+        Submenu::with_items(app, lbl_traffic_type, true, &[&mode_both, &mode_rx, &mode_tx])?;
+
+    let toggle_item = MenuItem::with_id(app, "toggle_engine", lbl_toggle, true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", lbl_exit, true, None::<&str>)?;
+
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let sep3 = PredefinedMenuItem::separator(app)?;
+    let sep4 = PredefinedMenuItem::separator(app)?;
+
+    Menu::with_items(
+        app,
+        &[
+            &open_item,
+            &sep1,
+            &profiles_menu,
+            &sep2,
+            &show_traffic_item,
+            &traffic_type_menu,
+            &sep3,
+            &toggle_item,
+            &sep4,
+            &quit_item,
+        ],
+    )
+}
+
+fn rebuild_tray_menu(app: &AppHandle) {
+    if let (Some(tray), Ok(menu)) = (app.tray_by_id("pulseproxy-tray"), build_tray_menu(app)) {
+        let _ = tray.set_menu(Some(menu));
+    }
 }
 
 #[tauri::command]
@@ -64,6 +167,73 @@ fn load_user_config() -> PulseProxyConfig {
 fn save_user_config(config: PulseProxyConfig, state: State<'_, AppEngineState>) -> Result<(), String> {
     state.relay.update_config(config.clone());
     save_config_to_disk(&config)
+}
+
+#[tauri::command]
+fn list_profiles() -> Vec<ProfileInfo> {
+    read_profiles_list()
+}
+
+#[tauri::command]
+fn get_active_profile() -> String {
+    get_active_profile_name()
+}
+
+#[tauri::command]
+fn save_profile(
+    name: String,
+    config: PulseProxyConfig,
+    app: AppHandle,
+    state: State<'_, AppEngineState>,
+) -> Result<Vec<ProfileInfo>, String> {
+    save_named_profile(&name, &config)?;
+    state.relay.update_config(config);
+    rebuild_tray_menu(&app);
+    Ok(read_profiles_list())
+}
+
+#[tauri::command]
+fn load_profile(
+    name: String,
+    app: AppHandle,
+    state: State<'_, AppEngineState>,
+) -> Result<PulseProxyConfig, String> {
+    let cfg = load_named_profile(&name)?;
+    state.relay.update_config(cfg.clone());
+    rebuild_tray_menu(&app);
+    let _ = app.emit("profile-switched", name);
+    Ok(cfg)
+}
+
+#[tauri::command]
+fn delete_profile(
+    name: String,
+    app: AppHandle,
+    state: State<'_, AppEngineState>,
+) -> Result<Vec<ProfileInfo>, String> {
+    delete_named_profile(&name)?;
+    let cfg = load_config_from_disk();
+    state.relay.update_config(cfg);
+    rebuild_tray_menu(&app);
+    Ok(read_profiles_list())
+}
+
+#[tauri::command]
+fn get_autostart_enabled() -> bool {
+    autostart::is_autostart_enabled()
+}
+
+#[tauri::command]
+fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
+    autostart::set_autostart_enabled(enabled)
+}
+
+#[tauri::command]
+fn set_tray_language(lang: String, app: AppHandle, state: State<'_, AppEngineState>) {
+    if let Ok(mut l) = state.tray_lang.lock() {
+        *l = if lang == "en" { "en".to_string() } else { "ru".to_string() };
+    }
+    rebuild_tray_menu(&app);
 }
 
 #[tauri::command]
@@ -182,65 +352,21 @@ pub fn run() {
     std::panic::set_hook(Box::new(|info| {
         windivert_engine::log_engine(&format!("PANIC: {}", info));
     }));
-    windivert_engine::log_engine("PulseProxy starting...");
+    windivert_engine::log_engine("PulseProxy v1.1.0 starting...");
+    ensure_default_profile();
     let initial_cfg = load_config_from_disk();
+    let shared_dns = Arc::new(Mutex::new(FakeDnsResolver::new()));
+
     tauri::Builder::default()
         .manage(AppEngineState {
-            fake_dns: Mutex::new(FakeDnsResolver::new()),
+            fake_dns: shared_dns.clone(),
             telemetry: Mutex::new(NetTelemetryTracker::new()),
-            relay: RelayEngineManager::new(initial_cfg),
+            relay: RelayEngineManager::new(initial_cfg, shared_dns),
             tray_state: Mutex::new(TrayTrafficState::new()),
+            tray_lang: Mutex::new("ru".to_string()),
         })
         .setup(|app| {
-            let open_item =
-                MenuItem::with_id(app, "open", "Open PulseProxy", true, None::<&str>)?;
-
-            let profile_default =
-                CheckMenuItem::with_id(app, "profile_default", "Default", true, true, None::<&str>)?;
-            let profiles_menu =
-                Submenu::with_items(app, "Profiles", true, &[&profile_default])?;
-
-            let show_traffic_item =
-                CheckMenuItem::with_id(app, "show_traffic", "Show Traffic", true, true, None::<&str>)?;
-
-            let mode_both =
-                CheckMenuItem::with_id(app, "mode_both", "Incoming & Outgoing", true, true, None::<&str>)?;
-            let mode_rx =
-                CheckMenuItem::with_id(app, "mode_rx", "Incoming (RX)", true, false, None::<&str>)?;
-            let mode_tx =
-                CheckMenuItem::with_id(app, "mode_tx", "Outgoing (TX)", true, false, None::<&str>)?;
-            let traffic_type_menu =
-                Submenu::with_items(app, "Traffic Type", true, &[&mode_both, &mode_rx, &mode_tx])?;
-
-            let toggle_item =
-                MenuItem::with_id(app, "toggle_engine", "Start / Stop Engine", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "Exit", true, None::<&str>)?;
-
-            let sep1 = PredefinedMenuItem::separator(app)?;
-            let sep2 = PredefinedMenuItem::separator(app)?;
-            let sep3 = PredefinedMenuItem::separator(app)?;
-            let sep4 = PredefinedMenuItem::separator(app)?;
-
-            let menu = Menu::with_items(
-                app,
-                &[
-                    &open_item,
-                    &sep1,
-                    &profiles_menu,
-                    &sep2,
-                    &show_traffic_item,
-                    &traffic_type_menu,
-                    &sep3,
-                    &toggle_item,
-                    &sep4,
-                    &quit_item,
-                ],
-            )?;
-
-            let show_traffic_clone = show_traffic_item.clone();
-            let mode_both_clone = mode_both.clone();
-            let mode_rx_clone = mode_rx.clone();
-            let mode_tx_clone = mode_tx.clone();
+            let menu = build_tray_menu(app.handle())?;
 
             let initial_rgba = {
                 let st = app.state::<AppEngineState>();
@@ -256,73 +382,80 @@ pub fn run() {
                 .icon(initial_img)
                 .tooltip("PulseProxy — Live Traffic Monitor")
                 .show_menu_on_left_click(false)
-                .on_menu_event(move |app, event| match event.id.as_ref() {
-                    "open" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.unminimize();
-                            let _ = w.set_focus();
+                .on_menu_event(move |app, event| {
+                    let id = event.id.as_ref();
+                    if let Some(prof_name) = id.strip_prefix("profile::") {
+                        if let Ok(cfg) = load_named_profile(prof_name) {
+                            let state = app.state::<AppEngineState>();
+                            state.relay.update_config(cfg);
+                            rebuild_tray_menu(app);
+                            let _ = app.emit("profile-switched", prof_name.to_string());
                         }
+                        return;
                     }
-                    "show_traffic" => {
-                        let state = app.state::<AppEngineState>();
-                        let enabled = if let Ok(mut ts) = state.tray_state.lock() {
-                            ts.show_traffic = !ts.show_traffic;
-                            ts.show_traffic
-                        } else {
-                            true
-                        };
-                        let _ = show_traffic_clone.set_checked(enabled);
-                        if !enabled {
-                            if let (Some(tray_handle), Some(icon)) =
-                                (app.tray_by_id("pulseproxy-tray"), app.default_window_icon())
-                            {
-                                let _ = tray_handle.set_icon(Some(icon.clone()));
+
+                    match id {
+                        "open" => {
+                            if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.show();
+                                let _ = w.unminimize();
+                                let _ = w.set_focus();
                             }
                         }
-                    }
-                    "mode_both" => {
-                        let state = app.state::<AppEngineState>();
-                        if let Ok(mut ts) = state.tray_state.lock() {
-                            ts.traffic_mode = TrafficDisplayMode::Both;
+                        "show_traffic" => {
+                            let state = app.state::<AppEngineState>();
+                            let enabled = if let Ok(mut ts) = state.tray_state.lock() {
+                                ts.show_traffic = !ts.show_traffic;
+                                ts.show_traffic
+                            } else {
+                                true
+                            };
+                            rebuild_tray_menu(app);
+                            if !enabled {
+                                if let (Some(tray_handle), Some(icon)) =
+                                    (app.tray_by_id("pulseproxy-tray"), app.default_window_icon())
+                                {
+                                    let _ = tray_handle.set_icon(Some(icon.clone()));
+                                }
+                            }
                         }
-                        let _ = mode_both_clone.set_checked(true);
-                        let _ = mode_rx_clone.set_checked(false);
-                        let _ = mode_tx_clone.set_checked(false);
-                    }
-                    "mode_rx" => {
-                        let state = app.state::<AppEngineState>();
-                        if let Ok(mut ts) = state.tray_state.lock() {
-                            ts.traffic_mode = TrafficDisplayMode::Incoming;
+                        "mode_both" => {
+                            let state = app.state::<AppEngineState>();
+                            if let Ok(mut ts) = state.tray_state.lock() {
+                                ts.traffic_mode = TrafficDisplayMode::Both;
+                            }
+                            rebuild_tray_menu(app);
                         }
-                        let _ = mode_both_clone.set_checked(false);
-                        let _ = mode_rx_clone.set_checked(true);
-                        let _ = mode_tx_clone.set_checked(false);
-                    }
-                    "mode_tx" => {
-                        let state = app.state::<AppEngineState>();
-                        if let Ok(mut ts) = state.tray_state.lock() {
-                            ts.traffic_mode = TrafficDisplayMode::Outgoing;
+                        "mode_rx" => {
+                            let state = app.state::<AppEngineState>();
+                            if let Ok(mut ts) = state.tray_state.lock() {
+                                ts.traffic_mode = TrafficDisplayMode::Incoming;
+                            }
+                            rebuild_tray_menu(app);
                         }
-                        let _ = mode_both_clone.set_checked(false);
-                        let _ = mode_rx_clone.set_checked(false);
-                        let _ = mode_tx_clone.set_checked(true);
-                    }
-                    "toggle_engine" => {
-                        let state = app.state::<AppEngineState>();
-                        if state.relay.status().running {
+                        "mode_tx" => {
+                            let state = app.state::<AppEngineState>();
+                            if let Ok(mut ts) = state.tray_state.lock() {
+                                ts.traffic_mode = TrafficDisplayMode::Outgoing;
+                            }
+                            rebuild_tray_menu(app);
+                        }
+                        "toggle_engine" => {
+                            let state = app.state::<AppEngineState>();
+                            if state.relay.status().running {
+                                let _ = state.relay.stop();
+                            } else {
+                                let cfg = load_config_from_disk();
+                                let _ = state.relay.start(cfg);
+                            }
+                        }
+                        "quit" => {
+                            let state = app.state::<AppEngineState>();
                             let _ = state.relay.stop();
-                        } else {
-                            let cfg = load_config_from_disk();
-                            let _ = state.relay.start(cfg);
+                            app.exit(0);
                         }
+                        _ => {}
                     }
-                    "quit" => {
-                        let state = app.state::<AppEngineState>();
-                        let _ = state.relay.stop();
-                        app.exit(0);
-                    }
-                    _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
@@ -387,6 +520,14 @@ pub fn run() {
             get_network_snapshot,
             load_user_config,
             save_user_config,
+            list_profiles,
+            get_active_profile,
+            save_profile,
+            load_profile,
+            delete_profile,
+            get_autostart_enabled,
+            set_autostart_enabled,
+            set_tray_language,
             discover_local_proxies,
             probe_proxy,
             run_proxy_checker,

@@ -1,6 +1,6 @@
 [package]
 name = "pulse-proxy"
-version = "1.0.1"
+version = "1.1.0"
 description = "Transparent per-application proxy and process router for Windows"
 authors = ["Nikita Kuznetsov <nimalekyt@gmail.com>"]
 license = "MIT"

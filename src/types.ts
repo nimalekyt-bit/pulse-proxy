@@ -197,3 +197,10 @@ export interface PpxImportResult {
   has_encrypted_passwords: boolean;
   warnings: string[];
 }
+
+export interface ProfileInfo {
+  name: string;
+  proxy_count: number;
+  rule_count: number;
+  active: boolean;
+}

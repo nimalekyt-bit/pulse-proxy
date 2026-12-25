@@ -1,7 +1,10 @@
 use crate::config_store::PulseProxyConfig;
+use crate::dns_intercept::is_dns_excluded;
+use crate::fake_dns::FakeDnsResolver;
 use crate::ppx_profile::evaluate_connection_with_default;
 use crate::process_radar::build_pid_to_exe_map;
-use crate::proxy_engine::{dial_direct, dial_through_chain, dial_through_node};
+use crate::proxy_engine::{dial_direct, dial_through_chain_with_health, dial_through_node};
+use crate::udp_relay::UdpRelayPool;
 use crate::windivert_engine::{NatTable, probe_windivert, start_windivert_interceptor};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -116,10 +119,12 @@ pub struct RelayEngineManager {
     nat_table: NatTable,
     mode: Arc<Mutex<String>>,
     windivert_notice: Arc<Mutex<Option<String>>>,
+    fake_dns: Arc<Mutex<FakeDnsResolver>>,
+    udp_pool: UdpRelayPool,
 }
 
 impl RelayEngineManager {
-    pub fn new(initial_config: PulseProxyConfig) -> Self {
+    pub fn new(initial_config: PulseProxyConfig, fake_dns: Arc<Mutex<FakeDnsResolver>>) -> Self {
         Self {
             running: Arc::new(AtomicBool::new(false)),
             config: Arc::new(Mutex::new(initial_config)),
@@ -128,6 +133,8 @@ impl RelayEngineManager {
             nat_table: Arc::new(Mutex::new(HashMap::new())),
             mode: Arc::new(Mutex::new("stopped".to_string())),
             windivert_notice: Arc::new(Mutex::new(None)),
+            fake_dns,
+            udp_pool: UdpRelayPool::new(),
         }
     }
 
@@ -248,6 +255,7 @@ impl RelayEngineManager {
         let logs_trans = self.logs.clone();
         let stats_trans = self.stats.clone();
         let nat_trans = self.nat_table.clone();
+        let dns_trans = self.fake_dns.clone();
         let _ = std::thread::Builder::new()
             .name("pulseproxy-transparent-listener".to_string())
             .spawn(move || {
@@ -285,10 +293,17 @@ impl RelayEngineManager {
                                 let cfg_c = cfg_trans.clone();
                                 let logs_c = logs_trans.clone();
                                 let stats_c = stats_trans.clone();
+                                let dns_c = dns_trans.clone();
                                 std::thread::spawn(move || {
+                                    // Resolve FakeIP (198.18.x.x) back to original domain if allocated by active DNS intercept
+                                    let resolved_target = dns_c
+                                        .lock()
+                                        .ok()
+                                        .and_then(|d| d.lookup_domain(&e.orig_dst_ip.to_string()))
+                                        .unwrap_or_else(|| e.orig_dst_ip.to_string());
                                     relay_resolved_target(
                                         stream,
-                                        &e.orig_dst_ip.to_string(),
+                                        &resolved_target,
                                         e.orig_dst_port,
                                         e.pid,
                                         &e.exe_name,
@@ -316,9 +331,16 @@ impl RelayEngineManager {
                 }
             });
 
-        // 3. Try activating WinDivert 2.2 transparent interception
+        // 3. Try activating WinDivert 2.2 transparent interception (TCP + active DNS FakeIP + SOCKS5 UDP relay)
         let cfg_wd = self.config.clone();
+        let cfg_dns = self.config.clone();
+        let dns_wd = self.fake_dns.clone();
+        let cfg_udp = self.config.clone();
+        let udp_pool = self.udp_pool.clone();
+        let stats_udp = self.stats.clone();
+        let logs_udp = self.logs.clone();
         let self_pid = std::process::id();
+
         let wd_result = start_windivert_interceptor(
             TRANSPARENT_RELAY_PORT,
             self.nat_table.clone(),
@@ -353,6 +375,87 @@ impl RelayEngineManager {
                 );
                 Some((pid, exe_name.clone(), exe_name, eval.action, eval.matched_rule_name))
             },
+            move |qname, _qtype| {
+                let cfg = cfg_dns.lock().ok()?;
+                if cfg.options.dns_mode != "remote_fakeip" {
+                    return None;
+                }
+                if is_dns_excluded(qname, &cfg.options.dns_exclusion_list) {
+                    return None;
+                }
+                let ip_str = dns_wd.lock().ok()?.allocate_or_get(qname);
+                ip_str.parse::<Ipv4Addr>().ok()
+            },
+            move |src_ip, src_port, dst_ip, dst_port, payload, inject| {
+                let cfg = match cfg_udp.lock() {
+                    Ok(c) => c.clone(),
+                    Err(_) => return false,
+                };
+                if cfg.options.loop_detection {
+                    for p in &cfg.proxies {
+                        if p.port == dst_port && p.host == dst_ip.to_string() {
+                            return false;
+                        }
+                    }
+                }
+                let (pid, exe_name) = lookup_udp_pid_by_local_port(src_port);
+                if pid == 0 || pid == self_pid {
+                    return false;
+                }
+                let eval = evaluate_connection_with_default(
+                    &exe_name,
+                    &exe_name,
+                    &dst_ip.to_string(),
+                    dst_port,
+                    "UDP",
+                    &cfg.rules,
+                    &cfg.options.dns_mode,
+                    &cfg.default_rule_action,
+                );
+                let node = match cfg.proxies.iter().find(|p| p.id == eval.action) {
+                    Some(n) if n.protocol.eq_ignore_ascii_case("SOCKS5") && n.udp_relay => n,
+                    _ => return false,
+                };
+                let t0 = std::time::Instant::now();
+                let res = udp_pool.forward_packet(
+                    node,
+                    src_ip,
+                    src_port,
+                    dst_ip,
+                    dst_port,
+                    payload,
+                    move |rip, rport, data| inject(rip, rport, data),
+                );
+                match res {
+                    Ok(()) => {
+                        let rtt = (t0.elapsed().as_millis() as u32).max(1);
+                        stats_udp.record_proxy_result(&node.id, true, Some(rtt), None);
+                        stats_udp.total_tx_bytes.fetch_add(payload.len() as u64, Ordering::Relaxed);
+                        true
+                    }
+                    Err(e) => {
+                        stats_udp.record_proxy_result(&node.id, false, None, Some(e.clone()));
+                        push_log(
+                            &logs_udp,
+                            RelayLogEntry {
+                                id: stats_udp.next_log_id.fetch_add(1, Ordering::Relaxed),
+                                timestamp: now_unix_secs(),
+                                pid,
+                                process_name: exe_name,
+                                target: format!("{}:{}", dst_ip, dst_port),
+                                rule_name: eval.matched_rule_name,
+                                route: format!("UDP -> {}", node.name),
+                                protocol: "UDP".to_string(),
+                                status: "error".to_string(),
+                                rx_bytes: 0,
+                                tx_bytes: payload.len() as u64,
+                                error: Some(e),
+                            },
+                        );
+                        cfg.options.kill_switch_on_failure
+                    }
+                }
+            },
         );
 
         match wd_result {
@@ -385,6 +488,7 @@ impl RelayEngineManager {
         if let Ok(mut map) = self.nat_table.lock() {
             map.clear();
         }
+        self.udp_pool.clear();
         self.status()
     }
 }
@@ -815,7 +919,15 @@ fn open_routed_upstream(
     // Try matching a ProxyChain
     if let Some(chain) = cfg.chains.iter().find(|c| c.id == eval.action && c.enabled) {
         let label = format!("Chain: {}", chain.name);
-        match dial_through_chain(chain, &cfg.proxies, target_host, target_port, timeout, &stats.rr_counter) {
+        match dial_through_chain_with_health(
+            chain,
+            &cfg.proxies,
+            target_host,
+            target_port,
+            timeout,
+            &stats.rr_counter,
+            |pid, ok, rtt, err| stats.record_proxy_result(pid, ok, rtt, err),
+        ) {
             Ok(s) => {
                 stats.proxied_connections.fetch_add(1, Ordering::Relaxed);
                 return (Some(s), eval.matched_rule_name, label, "ok".to_string(), None);
@@ -1061,6 +1173,56 @@ fn lookup_pid_by_local_port(local_port: u16) -> (u32, String) {
                         } else {
                             format!("PID:{}", pid)
                         };
+                        return (pid, name);
+                    }
+                }
+            }
+        }
+    }
+
+    (0, "unknown.exe".to_string())
+}
+
+/// Resolves the owning PID and executable name for an outbound UDP socket by its local port.
+fn lookup_udp_pid_by_local_port(local_port: u16) -> (u32, String) {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        #[repr(C)]
+        struct MibUdpRowOwnerPid {
+            dw_local_addr: u32,
+            dw_local_port: u32,
+            dw_owning_pid: u32,
+        }
+        #[link(name = "iphlpapi")]
+        unsafe extern "system" {
+            fn GetExtendedUdpTable(
+                p_udp_table: *mut u8,
+                pdw_size: *mut u32,
+                b_order: i32,
+                ul_af: u32,
+                table_class: u32,
+                reserved: u32,
+            ) -> u32;
+        }
+
+        // UDP_TABLE_OWNER_PID = 1
+        let mut size: u32 = 0;
+        let _ = GetExtendedUdpTable(std::ptr::null_mut(), &mut size, 0, 2, 1, 0);
+        if size > 0 {
+            let mut buf = vec![0u8; size as usize];
+            if GetExtendedUdpTable(buf.as_mut_ptr(), &mut size, 0, 2, 1, 0) == 0 {
+                let count = *(buf.as_ptr() as *const u32) as usize;
+                let rows = buf.as_ptr().add(4) as *const MibUdpRowOwnerPid;
+                for i in 0..count {
+                    let row = &*rows.add(i);
+                    let port = u16::from_be((row.dw_local_port & 0xFFFF) as u16);
+                    if port == local_port {
+                        let pid = row.dw_owning_pid;
+                        let map = build_pid_to_exe_map();
+                        let name = map
+                            .get(&pid)
+                            .cloned()
+                            .unwrap_or_else(|| format!("PID:{}", pid));
                         return (pid, name);
                     }
                 }

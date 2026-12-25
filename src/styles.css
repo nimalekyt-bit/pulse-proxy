@@ -4,28 +4,33 @@
 
 @layer base {
   body {
-    background-color: #0b0c0e;
-    color: #e4e6eb;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background-color: #080a0e;
+    color: #e4e7ec;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", Roboto, Helvetica, Arial, sans-serif;
     font-feature-settings: "tnum" on, "lnum" on;
     overflow: hidden;
   }
 }
 
+.pp-brand-line {
+  height: 2px;
+  background: linear-gradient(90deg, #38bdf8 0%, #22c55e 55%, rgba(34, 197, 94, 0.15) 100%);
+}
+
 ::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #0b0c0e;
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #262930;
-  border-radius: 2px;
+  background: #232833;
+  border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3a3f4b;
+  background: #384152;
 }

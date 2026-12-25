@@ -273,21 +273,28 @@ mod ffi {
     }
 }
 
-/// Starts the WinDivert 2.2 transparent TCP redirect loop using IP-swap NAT
-/// (zero loopback quirks on Windows 10/11!):
-///
-/// - Outbound Client -> Server (`C_IP:C_PORT -> S_IP:S_PORT`):
-///   Saved in `nat_table[C_PORT]`, rewritten to `S_IP:C_PORT -> C_IP:transparent_port`, injected inbound.
-/// - Outbound Local Relay -> Client (`C_IP:transparent_port -> S_IP:C_PORT`):
-///   Rewritten back to `S_IP:S_PORT -> C_IP:C_PORT`, injected inbound.
-pub fn start_windivert_interceptor<F>(
+/// Starts the WinDivert 2.2 transparent TCP + optional DNS FakeIP / UDP relay loop.
+pub fn start_windivert_interceptor<F, D, U>(
     transparent_port: u16,
     nat_table: NatTable,
     running: Arc<AtomicBool>,
     decide_route: F,
+    handle_dns_query: D,
+    handle_udp_packet: U,
 ) -> Result<(), String>
 where
     F: Fn(Ipv4Addr, u16, Ipv4Addr, u16) -> Option<(u32, String, String, String, String)>
+        + Send
+        + 'static,
+    D: Fn(&str, u16) -> Option<Ipv4Addr> + Send + 'static,
+    U: Fn(
+            Ipv4Addr,
+            u16,
+            Ipv4Addr,
+            u16,
+            &[u8],
+            Arc<dyn Fn(Ipv4Addr, u16, Vec<u8>) + Send + Sync>,
+        ) -> bool
         + Send
         + 'static,
 {
@@ -313,8 +320,8 @@ where
         };
 
         let lib = ffi::load_pinned(&dll_path)?;
-        // Single clean non-loopback outbound filter! Both client packets and IP-swapped listener replies are non-loopback outbound.
-        let filter_str = "ip and tcp and outbound and !loopback";
+        // Single clean non-loopback outbound filter covering TCP + UDP (DNS port 53 & UDP relay)
+        let filter_str = "ip and (tcp or udp) and outbound and !loopback";
         log_engine(&format!("WinDivertOpen filter: {}", filter_str));
         let filter_c = std::ffi::CString::new(filter_str).map_err(|e| e.to_string())?;
 
@@ -373,7 +380,114 @@ where
                         }
 
                         let ihl = ((pkt[0] & 0x0F) as usize) * 4;
-                        if ihl < 20 || pkt.len() < ihl + 20 || pkt[9] != 6 {
+                        let ip_proto = pkt[9];
+
+                        // --- UDP path: active DNS FakeIP (port 53) & SOCKS5 UDP ASSOCIATE ---
+                        if ip_proto == 17 && ihl >= 20 && pkt.len() >= ihl + 8 {
+                            let src_ip = Ipv4Addr::new(pkt[12], pkt[13], pkt[14], pkt[15]);
+                            let dst_ip = Ipv4Addr::new(pkt[16], pkt[17], pkt[18], pkt[19]);
+                            let src_port = u16::from_be_bytes([pkt[ihl], pkt[ihl + 1]]);
+                            let dst_port = u16::from_be_bytes([pkt[ihl + 2], pkt[ihl + 3]]);
+                            let udp_payload = &pkt[ihl + 8..];
+
+                            if dst_port == 53 {
+                                if let Some((qname, qtype)) =
+                                    crate::dns_intercept::parse_dns_query(udp_payload)
+                                {
+                                    if qtype == 1 {
+                                        if let Some(fake_ip) = handle_dns_query(&qname, qtype) {
+                                            if let Some(dns_resp) =
+                                                crate::dns_intercept::build_fakeip_dns_response(
+                                                    udp_payload,
+                                                    fake_ip,
+                                                )
+                                            {
+                                                let mut reply_pkt =
+                                                    crate::dns_intercept::build_ipv4_udp_packet(
+                                                        dst_ip, dst_port, src_ip, src_port,
+                                                        &dns_resp,
+                                                    );
+                                                let mut reply_addr = addr;
+                                                reply_addr.set_outbound(false);
+                                                reply_addr.clear_checksum_flags();
+                                                unsafe {
+                                                    (lib.calc_checksums)(
+                                                        reply_pkt.as_mut_ptr() as *mut _,
+                                                        reply_pkt.len() as u32,
+                                                        &mut reply_addr,
+                                                        0,
+                                                    );
+                                                    let mut w = 0u32;
+                                                    (lib.send)(
+                                                        handle_ptr,
+                                                        reply_pkt.as_ptr() as *const _,
+                                                        reply_pkt.len() as u32,
+                                                        &mut w,
+                                                        &reply_addr,
+                                                    );
+                                                }
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if !dst_ip.is_loopback() && !dst_ip.is_multicast() && !dst_ip.is_broadcast() {
+                                let reply_addr_base = addr;
+                                let lib_copy = lib;
+                                let inject: Arc<dyn Fn(Ipv4Addr, u16, Vec<u8>) + Send + Sync> =
+                                    Arc::new(move |rip, rport, data| {
+                                        let mut reply_pkt =
+                                            crate::dns_intercept::build_ipv4_udp_packet(
+                                                rip, rport, src_ip, src_port, &data,
+                                            );
+                                        let mut r_addr = reply_addr_base;
+                                        r_addr.set_outbound(false);
+                                        r_addr.clear_checksum_flags();
+                                        let hp = handle_usize as *mut core::ffi::c_void;
+                                        unsafe {
+                                            (lib_copy.calc_checksums)(
+                                                reply_pkt.as_mut_ptr() as *mut _,
+                                                reply_pkt.len() as u32,
+                                                &mut r_addr,
+                                                0,
+                                            );
+                                            let mut w = 0u32;
+                                            (lib_copy.send)(
+                                                hp,
+                                                reply_pkt.as_ptr() as *const _,
+                                                reply_pkt.len() as u32,
+                                                &mut w,
+                                                &r_addr,
+                                            );
+                                        }
+                                    });
+                                if handle_udp_packet(
+                                    src_ip,
+                                    src_port,
+                                    dst_ip,
+                                    dst_port,
+                                    udp_payload,
+                                    inject,
+                                ) {
+                                    continue; // Handled via SOCKS5 UDP ASSOCIATE
+                                }
+                            }
+
+                            // Pass through unmodified UDP
+                            unsafe {
+                                let mut w = 0u32;
+                                (lib.send)(
+                                    handle_ptr,
+                                    pkt.as_ptr() as *const _,
+                                    read_len,
+                                    &mut w,
+                                    &addr,
+                                );
+                            }
+                            continue;
+                        }
+
+                        if ihl < 20 || pkt.len() < ihl + 20 || ip_proto != 6 {
                             unsafe {
                                 let mut w = 0u32;
                                 (lib.send)(handle_ptr, pkt.as_ptr() as *const _, read_len, &mut w, &addr);
@@ -571,7 +685,14 @@ where
 
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (transparent_port, nat_table, running, decide_route);
+        let _ = (
+            transparent_port,
+            nat_table,
+            running,
+            decide_route,
+            handle_dns_query,
+            handle_udp_packet,
+        );
         Err("WinDivert доступен только на Windows".to_string())
     }
 }

@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "PulseProxy",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "identifier": "com.woods.pulseproxy",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -16,8 +16,8 @@
         "title": "PulseProxy — Transparent App & Process Router",
         "width": 1140,
         "height": 740,
-        "minWidth": 900,
-        "minHeight": 600,
+        "minWidth": 740,
+        "minHeight": 520,
         "resizable": true,
         "fullscreen": false,
         "decorations": true,
